@@ -53,6 +53,11 @@
   .card p { margin: 0; color: var(--dim); font-size: 13px; }
   .card label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--dim); cursor: pointer; }
   .card label input { margin-top: 4px; }
+  .qrow { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--dim); }
+  select {
+    background: #1d2230; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer;
+  }
   .card .primary { margin-top: 4px; padding: 10px; font-size: 15px; }
   .card input[type="text"] { font-family: Consolas, monospace; letter-spacing: 2px; text-transform: uppercase; }
   #shareLink {
@@ -106,6 +111,13 @@
       <p>生成一个房间，把链接发给对方，对方点开即可观看。画面在两台电脑之间直连传输。</p>
       <label><input type="checkbox" id="withAudio"> 同时共享系统音频（共享整个屏幕时可用）</label>
       <label><input type="checkbox" id="demoMode"> 演示模式（不采集屏幕，发送测试动画，用于验证连通性）</label>
+      <div class="qrow"><span>画质</span>
+        <select id="qualitySel">
+          <option value="hd" selected>高清 · 文字最清晰</option>
+          <option value="balanced">均衡</option>
+          <option value="smooth">流畅 · 弱网优先</option>
+        </select>
+      </div>
       <button id="shareBtn" class="primary">开始共享</button>
       <div id="shareLink"></div>
     </div>
@@ -127,6 +139,11 @@
       <button id="unmuteBtn" class="primary">🔊 开启声音</button>
     </div>
     <div id="topRight">
+      <select id="qualityLive" class="hidden" title="画质（切换即时生效）">
+        <option value="hd">高清 · 文字最清晰</option>
+        <option value="balanced">均衡</option>
+        <option value="smooth">流畅 · 弱网优先</option>
+      </select>
       <button id="stopBtn" class="danger hidden">停止共享</button>
       <button id="leaveBtn" class="danger hidden">离开</button>
     </div>
@@ -154,6 +171,17 @@ const ICE_CONFIG = {
   iceCandidatePoolSize: 2,
 };
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉 I/L/O/0/1 等易混字符
+
+// 画质预设：屏幕共享默认应保文字清晰。
+// - contentHint: 告诉编码器内容类型，detail 对文字/界面清晰度提升极大
+// - degradationPreference: 带宽不足时降什么——maintain-framerate = 保分辨率、降帧率
+// - maxBitrate: 发送码率上限（浏览器默认的屏幕共享码率偏保守）
+const QUALITY_PRESETS = {
+  hd:       { contentHint: "detail", degradationPreference: "maintain-framerate", maxBitrate: 6_000_000 },
+  balanced: { contentHint: "detail", degradationPreference: "balanced",           maxBitrate: 3_000_000 },
+  smooth:   { contentHint: "motion", degradationPreference: "balanced",           maxBitrate: 1_500_000 },
+};
+let currentQuality = "hd";
 
 let role = null;        // "host" | "guest"
 let room = null;        // 房间码
@@ -209,6 +237,7 @@ function backToLanding() {
   $("watchBtn").disabled = false;
   $("shareLink").style.display = "none";
   $("shareLink").textContent = "";
+  $("qualityLive").classList.add("hidden");
 }
 
 function cleanup() {
@@ -226,6 +255,26 @@ function cleanup() {
   $("unmuteOverlay").classList.add("hidden");
   offerSent = false;
   lastBytes = 0; lastTs = 0;
+}
+
+// 应用画质预设：contentHint 立即作用于采集轨道；编码参数作用于 RTP 发送端
+async function applyQualityPreset(name) {
+  const preset = QUALITY_PRESETS[name] || QUALITY_PRESETS.hd;
+  const track = localStream?.getVideoTracks()[0];
+  if (track && preset.contentHint) track.contentHint = preset.contentHint;
+  if (!pc) return;
+  const sender = pc.getSenders().find((s) => s.track === track);
+  if (!sender) return;
+  try {
+    const p = sender.getParameters();
+    if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+    p.encodings[0].maxBitrate = preset.maxBitrate;
+    p.encodings[0].degradationPreference = preset.degradationPreference;
+    p.encodings[0].scaleResolutionDownBy = 1; // 禁止发送端主动降分辨率
+    await sender.setParameters(p);
+  } catch {
+    // 个别浏览器不支持部分参数时静默忽略
+  }
 }
 
 // ---------- 信令 ----------
@@ -384,6 +433,7 @@ async function makeOffer() {
   if (!localStream || pc) return;
   pc = newPeerConnection();
   for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
+  applyQualityPreset(currentQuality); // 发送端编码参数（contentHint 已在采集时设置）
   // 接收端可能回传音频/视频之外的协商，保持默认即可
   await pc.setLocalDescription(await pc.createOffer());
   sendLocalDescription("offer");
@@ -453,6 +503,9 @@ async function startShare() {
   showStage();
   video.srcObject = localStream; // 本地预览
   $("stopBtn").classList.remove("hidden");
+  $("qualityLive").classList.remove("hidden");
+  $("qualityLive").value = currentQuality;
+  await applyQualityPreset(currentQuality); // 采集轨道的 contentHint
   history.replaceState(null, "", "/?room=" + room);
 
   const linkBox = $("shareLink");
@@ -583,6 +636,17 @@ $("unmuteBtn").addEventListener("click", () => {
   video.muted = false;
   $("unmuteOverlay").classList.add("hidden");
   video.play().catch(() => {});
+});
+
+// 画质：落地页选择（开共享前）与共享中即时切换，两处下拉联动
+$("qualitySel").addEventListener("change", (e) => {
+  currentQuality = e.target.value;
+  $("qualityLive").value = currentQuality;
+});
+$("qualityLive").addEventListener("change", (e) => {
+  currentQuality = e.target.value;
+  $("qualitySel").value = currentQuality;
+  applyQualityPreset(currentQuality);
 });
 
 // URL 参数：?room=XXX 自动进入观看；?demo=1 预勾选演示模式
