@@ -9,6 +9,11 @@ routes = [
   { pattern = "live.ohtoai.top", custom_domain = true }
 ]
 
+# TURN 兜底（Cloudflare Realtime TURN）：TURN_KEY_API_TOKEN 用
+# `npx wrangler secret put TURN_KEY_API_TOKEN` 设置；两者都配置后自动启用
+[vars]
+TURN_KEY_ID = "e93a6f95557065fc7dfd3ae8061d1651"
+
 # 静态资源（public/ 下的前端页面），由同一个 Worker 托管
 [assets]
 directory = "./public"

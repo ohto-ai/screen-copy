@@ -120,44 +120,45 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // TURN 临时凭证签发（Cloudflare Calls TURN 静态认证）：
-    // username = 过期时间戳，credential = base64(HMAC-SHA1(secret, username))。
-    // 签名密钥只存在于 Worker Secret，客户端拿到的临时凭证可安全暴露。
-    // 未配置 TURN_SUBDOMAIN / TURN_SECRET 时返回 enabled:false，前端退回纯 STUN。
+    // TURN 临时凭证签发（Cloudflare Realtime TURN，原 Calls TURN）：
+    // 调用官方 API 生成 iceServers（含 username/credential），密钥只存在 Worker Secret。
+    // TURN_KEY_ID 为非机密标识（wrangler.toml [vars]），TURN_KEY_API_TOKEN 为 Secret。
+    // 未配置或 API 异常时返回 enabled:false，前端退回纯 STUN。
     if (url.pathname === "/turn-creds") {
-      const subdomain = env.TURN_SUBDOMAIN;
-      const secret = env.TURN_SECRET;
-      if (!subdomain || !secret) {
+      const keyId = env.TURN_KEY_ID;
+      const apiToken = env.TURN_KEY_API_TOKEN;
+      if (!keyId || !apiToken) {
         return Response.json({ enabled: false });
       }
-      const ttl = 6 * 3600; // 凭证有效期（不影响已建立的连接）
-      const username = String(Math.floor(Date.now() / 1000) + ttl);
-      const key = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(secret),
-        { name: "HMAC", hash: "SHA-1" },
-        false,
-        ["sign"],
-      );
-      const sig = await crypto.subtle.sign(
-        "HMAC",
-        key,
-        new TextEncoder().encode(username),
-      );
-      const credential = btoa(String.fromCharCode(...new Uint8Array(sig)));
-      const base = `${subdomain}.turn.cloudflare.com`;
-      return Response.json(
-        {
-          enabled: true,
-          ttl,
-          iceServers: [
-            { urls: `turn:${base}:3478?transport=udp`, username, credential },
-            { urls: `turn:${base}:3478?transport=tcp`, username, credential },
-            { urls: `turns:${base}:443?transport=tcp`, username, credential },
-          ],
-        },
-        { headers: { "cache-control": "no-store" } },
-      );
+      try {
+        const resp = await fetch(
+          `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${apiToken}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ ttl: 6 * 3600 }),
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        if (!resp.ok) {
+          console.error(`TURN API ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+          return Response.json({ enabled: false });
+        }
+        const data = await resp.json();
+        if (!Array.isArray(data.iceServers) || data.iceServers.length === 0) {
+          return Response.json({ enabled: false });
+        }
+        return Response.json(
+          { enabled: true, iceServers: data.iceServers },
+          { headers: { "cache-control": "no-store" } },
+        );
+      } catch (e) {
+        console.error("TURN creds error:", e.message);
+        return Response.json({ enabled: false });
+      }
     }
 
     // 信令入口：/ws?room=CODE&role=host|guest

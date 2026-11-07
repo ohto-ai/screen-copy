@@ -99,22 +99,22 @@ screen_copy/
 
 ## TURN 中继兜底（可选，推荐开启）
 
-打不通洞的会话需要经 TURN 服务器中继才能 100% 连通。本项目内置了
-[Cloudflare Calls TURN](https://developers.cloudflare.com/calls/turn/) 支持
-（免费 1TB 中继流量/月，按屏幕共享 1–4 Mbps 估算约 700–2000 小时/月，且只有打洞失败的会话才走中继）：
+打不通洞的会话需要经 TURN 服务器中继才能 100% 连通。本项目内置
+[Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/)（原 Calls TURN，
+免费 1TB 中继流量/月；只有打洞失败的会话才走中继，能直连的仍然 P2P）：
 
-1. Dashboard → **Calls → TURN → 创建凭证**，得到 `子域名` 和 `Secret`
-2. 把子域名写入 `wrangler.toml` 的 `[vars]`：
+1. Dashboard → **Realtime → TURN** → 创建 Key（如 `live-turn`），得到 **Turn 令牌 ID** 和 **API Token**
+2. 把令牌 ID 写入 `wrangler.toml` 的 `[vars]`：
    ```toml
    [vars]
-   TURN_SUBDOMAIN = "你的子域名"
+   TURN_KEY_ID = "你的令牌ID"
    ```
-3. 本地运行 `npx wrangler secret put TURN_SECRET`，粘贴 Secret
+3. 本地运行 `npx wrangler secret put TURN_KEY_API_TOKEN`，粘贴 API Token
 4. `git push`（自动部署）——观看端统计中出现"中继"字样即表示该会话走了兜底
 
-原理：Worker 的 `/turn-creds` 用 Secret 签发**临时凭证**（用户名=过期时间戳，
-密码=HMAC-SHA1 签名，6 小时有效），客户端凭此连接 TURN。能直连的会话完全不受影响；
-未配置时自动退回纯 STUN 模式。
+原理：Worker 的 `/turn-creds` 调用 Cloudflare 官方 API 签发**临时凭证**（API Token 保存在
+Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.com`（anycast 就近接入）。
+未配置时自动退回纯 STUN 模式。凭证 6 小时有效，不影响已建立的连接。
 
 ## 技术要点
 
