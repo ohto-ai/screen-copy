@@ -163,13 +163,30 @@
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
-const ICE_CONFIG = {
+let iceConfig = {
   iceServers: [
     { urls: ["stun:stun.cloudflare.com:3478"] },
     { urls: ["stun:stun.l.google.com:19302"] },
   ],
   iceCandidatePoolSize: 2,
 };
+let iceConfigLoaded = false;
+
+// TURN 兜底：打洞失败的会话经 Cloudflare Calls TURN 中继（未配置则保持纯 STUN）。
+// 临时凭证由 Worker /turn-creds 签发，能直连的会话仍然 P2P，不受影响。
+async function loadTurnCreds() {
+  if (iceConfigLoaded) return;
+  iceConfigLoaded = true;
+  try {
+    const r = await fetch("/turn-creds", { cache: "no-store" });
+    const d = await r.json();
+    if (d.enabled && Array.isArray(d.iceServers)) {
+      iceConfig.iceServers.push(...d.iceServers);
+    }
+  } catch {
+    // 获取失败时退回纯 STUN，不阻塞连接
+  }
+}
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉 I/L/O/0/1 等易混字符
 
 // 画质预设：屏幕共享默认应保文字清晰。
@@ -382,7 +399,7 @@ function handleSignal(msg) {
 // ---------- WebRTC ----------
 
 function newPeerConnection() {
-  const c = new RTCPeerConnection(ICE_CONFIG);
+  const c = new RTCPeerConnection(iceConfig);
   c.onconnectionstatechange = () => {
     const s = c.connectionState;
     if (s === "connected") {
@@ -478,6 +495,7 @@ async function startShare() {
   role = "host";
   $("shareBtn").disabled = true;
   const link = `${location.origin}/?room=${room}`;
+  await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
 
   try {
     if ($("demoMode").checked) {
@@ -550,10 +568,11 @@ function makeDemoStream(code) {
 
 // ---------- 观看端 ----------
 
-function startWatch(code) {
+async function startWatch(code) {
   room = code;
   role = "guest";
   guestRejoinRetries = 0;
+  await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
   showStage();
   // 注意：video 保持静音（HTML muted 属性）。未静音的自动播放会被 Chrome 拦截，
   // 表现为"已连接但黑屏"。有音频时由"开启声音"按钮解除静音。
@@ -610,14 +629,14 @@ $("stopBtn").addEventListener("click", stopShare);
 $("leaveBtn").addEventListener("click", () => { send({ type: "bye" }); backToLanding(); });
 $("retryBtn").addEventListener("click", backToLanding);
 
-$("watchBtn").addEventListener("click", () => {
+$("watchBtn").addEventListener("click", async () => {
   const code = $("roomInput").value.trim().toUpperCase();
   if (!/^[A-Z0-9-]{4,32}$/.test(code)) {
     $("roomInput").focus();
     return;
   }
   $("watchBtn").disabled = true;
-  startWatch(code);
+  await startWatch(code);
 });
 $("roomInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("watchBtn").click(); });
 

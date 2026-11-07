@@ -120,6 +120,46 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // TURN 临时凭证签发（Cloudflare Calls TURN 静态认证）：
+    // username = 过期时间戳，credential = base64(HMAC-SHA1(secret, username))。
+    // 签名密钥只存在于 Worker Secret，客户端拿到的临时凭证可安全暴露。
+    // 未配置 TURN_SUBDOMAIN / TURN_SECRET 时返回 enabled:false，前端退回纯 STUN。
+    if (url.pathname === "/turn-creds") {
+      const subdomain = env.TURN_SUBDOMAIN;
+      const secret = env.TURN_SECRET;
+      if (!subdomain || !secret) {
+        return Response.json({ enabled: false });
+      }
+      const ttl = 6 * 3600; // 凭证有效期（不影响已建立的连接）
+      const username = String(Math.floor(Date.now() / 1000) + ttl);
+      const key = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(secret),
+        { name: "HMAC", hash: "SHA-1" },
+        false,
+        ["sign"],
+      );
+      const sig = await crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode(username),
+      );
+      const credential = btoa(String.fromCharCode(...new Uint8Array(sig)));
+      const base = `${subdomain}.turn.cloudflare.com`;
+      return Response.json(
+        {
+          enabled: true,
+          ttl,
+          iceServers: [
+            { urls: `turn:${base}:3478?transport=udp`, username, credential },
+            { urls: `turn:${base}:3478?transport=tcp`, username, credential },
+            { urls: `turns:${base}:443?transport=tcp`, username, credential },
+          ],
+        },
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+
     // 信令入口：/ws?room=CODE&role=host|guest
     if (url.pathname === "/ws") {
       const room = url.searchParams.get("room") || "";

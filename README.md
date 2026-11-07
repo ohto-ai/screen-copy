@@ -93,12 +93,28 @@ screen_copy/
 
 1. **双方都处于对称型 NAT / CGNAT**（移动宽带、公司网络常见）——约占 10–15%。
    最快的验证方法：一方换网络（如手机热点）再试。
-2. **企业防火墙拦截 UDP**——表现为 ICE 一直卡在 checking 后失败。
-3. 公共 STUN 不可达——可在 `public/index.html` 的 `ICE_CONFIG` 里更换 STUN 服务器。
+2. **本机代理的 TUN 模式接管了 UDP**——表现为 ICE 一直卡在 checking 后失败，
+   关闭 TUN 模式或把 UDP 设为直连。
+3. 公共 STUN 不可达——可在 `public/index.html` 的 `iceConfig` 里更换 STUN 服务器。
 
-需要 100% 连通率时，可以后续给 `ICE_CONFIG` 加一个 TURN 服务器兜底
-（如自建 [coturn](https://github.com/coturn/coturn)，或 Cloudflare Calls TURN 免费额度）——
-只有打洞失败的那 10% 会话走中继，其余仍是 P2P。
+## TURN 中继兜底（可选，推荐开启）
+
+打不通洞的会话需要经 TURN 服务器中继才能 100% 连通。本项目内置了
+[Cloudflare Calls TURN](https://developers.cloudflare.com/calls/turn/) 支持
+（免费 1TB 中继流量/月，按屏幕共享 1–4 Mbps 估算约 700–2000 小时/月，且只有打洞失败的会话才走中继）：
+
+1. Dashboard → **Calls → TURN → 创建凭证**，得到 `子域名` 和 `Secret`
+2. 把子域名写入 `wrangler.toml` 的 `[vars]`：
+   ```toml
+   [vars]
+   TURN_SUBDOMAIN = "你的子域名"
+   ```
+3. 本地运行 `npx wrangler secret put TURN_SECRET`，粘贴 Secret
+4. `git push`（自动部署）——观看端统计中出现"中继"字样即表示该会话走了兜底
+
+原理：Worker 的 `/turn-creds` 用 Secret 签发**临时凭证**（用户名=过期时间戳，
+密码=HMAC-SHA1 签名，6 小时有效），客户端凭此连接 TURN。能直连的会话完全不受影响；
+未配置时自动退回纯 STUN 模式。
 
 ## 技术要点
 
@@ -110,7 +126,7 @@ screen_copy/
 
 ## 后续可扩展
 
-- [ ] TURN 中继兜底（100% 连通率）
+- [x] TURN 中继兜底（Cloudflare Calls TURN，默认关闭，见上文开启步骤）
 - [ ] 多观看端（DO 已按角色存储，扩展为房间广播即可）
 - [ ] DataChannel 传输远程控制事件（键鼠）
 - [ ] 房间码之外加一次性口令验证，防止链接外泄
