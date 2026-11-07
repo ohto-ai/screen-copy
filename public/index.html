@@ -76,6 +76,9 @@
   #statusBar {
     position: absolute; left: 12px; bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap;
   }
+  #unmuteOverlay {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 5;
+  }
   #topRight {
     position: absolute; right: 12px; top: 12px; display: flex; gap: 8px;
   }
@@ -120,6 +123,9 @@
       <div class="spinner"></div>
       <div id="placeholderText">正在准备…</div>
     </div>
+    <div id="unmuteOverlay" class="hidden">
+      <button id="unmuteBtn" class="primary">🔊 开启声音</button>
+    </div>
     <div id="topRight">
       <button id="stopBtn" class="danger hidden">停止共享</button>
       <button id="leaveBtn" class="danger hidden">离开</button>
@@ -158,7 +164,9 @@ let demoTimer = null;   // 演示模式的画布动画定时器
 let offerSent = false;
 let statsTimer = null;
 let lastBytes = 0, lastTs = 0;
-let closing = false;    // 主动挂断标记，避免误报"连接断开"
+let closing = false;         // 主动挂断标记，避免误报"连接断开"
+let reconnectTimer = null;   // 对端刷新竞态的宽限期定时器
+let guestRejoinRetries = 0;  // 观看端信令断线自动重连次数
 
 // ---------- 工具 ----------
 
@@ -205,6 +213,7 @@ function backToLanding() {
 
 function cleanup() {
   if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
   if (pc) { try { pc.close(); } catch {} pc = null; }
   if (localStream) {
@@ -213,6 +222,8 @@ function cleanup() {
   }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   video.srcObject = null;
+  video.muted = true;
+  $("unmuteOverlay").classList.add("hidden");
   offerSent = false;
   lastBytes = 0; lastTs = 0;
 }
@@ -232,6 +243,15 @@ function wsConnect(onOpen) {
     if (closing) return;
     ws = null;
     if (!$("errorBox").classList.contains("hidden")) return;
+    // 观看端无本地状态，信令断线时自动重新进入房间（DO 会顶掉同角色僵尸连接）
+    if (role === "guest" && guestRejoinRetries < 3) {
+      guestRejoinRetries++;
+      setStatus("信令连接中断，正在重连…");
+      setTimeout(() => {
+        if (!closing && role === "guest" && !ws) wsConnect(() => {});
+      }, 1500);
+      return;
+    }
     showError("与信令服务器的连接已断开。");
   };
   ws.onerror = () => {};
@@ -246,22 +266,39 @@ function handleSignal(msg) {
     case "welcome":
       setStatus(role === "host" ? "等待观看端加入… 把链接发给对方" : "已连接信令，等待共享端…");
       break;
-    case "peer-joined": // host：观看端已就位
+    case "peer-joined": // host：观看端已就位（或刷新后重新接入）
+      clearTimeout(reconnectTimer);
+      if (pc) { try { pc.close(); } catch {} pc = null; }
+      offerSent = false;
       setStatus("对方已加入，正在建立 P2P 连接…");
       if (role === "host") makeOffer();
       break;
     case "peer-ready": // guest：已进入房间
+      clearTimeout(reconnectTimer);
+      if (pc) { try { pc.close(); } catch {} pc = null; }
+      offerSent = false;
       setStatus("已进入房间，等待画面…");
       if (role === "host") makeOffer(); // 观看端先于共享端进房的情况
       break;
     case "peer-left":
-      setStatus("对方已断开", "bad");
-      if (pc) { try { pc.close(); } catch {} pc = null; }
-      $("mediaStats").classList.add("hidden");
-      if (role === "host") {
-        $("placeholder").classList.remove("hidden");
-        $("placeholderText").textContent = "观看端已离开。对方重新打开链接后会自动恢复连接。";
-      }
+      // 对端可能只是刷新页面（DO 顶掉旧连接后，新旧 socket 的 close/joined 事件会乱序到达）。
+      // 宽限 5 秒：期间任何新信令都会取消定时器；若届时连接仍存活也不拆除
+      clearTimeout(reconnectTimer);
+      setStatus("对端连接刷新中，等待重新接入…");
+      reconnectTimer = setTimeout(() => {
+        if (pc && (pc.connectionState === "connected" || pc.connectionState === "connecting")) return;
+        if (pc) { try { pc.close(); } catch {} pc = null; }
+        offerSent = false;
+        $("mediaStats").classList.add("hidden");
+        if (role === "host") {
+          $("placeholder").classList.remove("hidden");
+          $("placeholderText").textContent = "观看端已离开。对方打开链接后会自动恢复连接。";
+          setStatus("等待观看端加入… 把链接发给对方");
+        } else {
+          video.srcObject = null;
+          setStatus("对方已断开", "bad");
+        }
+      }, 5000);
       break;
     case "error":
       showError(msg.reason === "role-taken"
@@ -272,14 +309,23 @@ function handleSignal(msg) {
       onRemoteSdp(msg);
       break;
     case "ice":
+      clearTimeout(reconnectTimer);
       if (pc && msg.candidate && pc.remoteDescription) {
         pc.addIceCandidate(msg.candidate).catch(() => {});
       }
       break;
     case "bye":
-      setStatus("对方已停止共享", "bad");
+      clearTimeout(reconnectTimer);
       if (pc) { try { pc.close(); } catch {} pc = null; }
-      video.srcObject = null;
+      offerSent = false;
+      if (role === "host") {
+        setStatus("观看端已离开，等待新的观看端…");
+        $("placeholder").classList.remove("hidden");
+        $("placeholderText").textContent = "观看端已离开。对方打开链接后会自动恢复连接。";
+      } else {
+        video.srcObject = null;
+        setStatus("对方已停止共享", "bad");
+      }
       break;
   }
 }
@@ -291,6 +337,8 @@ function newPeerConnection() {
   c.onconnectionstatechange = () => {
     const s = c.connectionState;
     if (s === "connected") {
+      clearTimeout(reconnectTimer);
+      guestRejoinRetries = 0;
       setStatus("P2P 已连接", "ok");
       $("placeholder").classList.add("hidden");
       $("netBadge").classList.remove("hidden", "bad");
@@ -305,8 +353,9 @@ function newPeerConnection() {
       $("netBadge").classList.add("bad");
       $("netBadge").textContent = "打洞失败";
       showError(
-        "P2P 连接失败。最常见原因是双方都处于对称型 NAT（如运营商 CGNAT），" +
-        "无法直接打洞。可尝试：换到不同网络（如一方改用手机热点）后重试。"
+        "P2P 连接失败或已中断。可能原因：双方处于无法打洞的网络（双 CGNAT / 对称 NAT）、" +
+        "本机代理的 TUN 模式接管了 UDP、或对方已关闭页面。" +
+        "可尝试：关闭代理 TUN/系统代理、换到手机热点后重试。"
       );
     } else if (s === "disconnected" || s === "closed") {
       if (!closing) setStatus("连接中断", "bad");
@@ -343,15 +392,19 @@ async function makeOffer() {
 async function onRemoteSdp(msg) {
   try {
     if (msg.kind === "offer" && role === "guest") {
+      clearTimeout(reconnectTimer);
+      if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
       pc = newPeerConnection();
       pc.ontrack = (e) => {
         video.srcObject = e.streams[0];
-        video.play().catch(() => {});
+        video.play().catch(() => {}); // 静音起播，不会被自动播放策略拦截
+        maybeShowUnmute(e.streams[0]);
       };
       await pc.setRemoteDescription(msg.sdp);
       await pc.setLocalDescription(await pc.createAnswer());
       sendLocalDescription("answer");
     } else if (msg.kind === "answer" && role === "host" && pc) {
+      clearTimeout(reconnectTimer);
       if (pc.signalingState === "have-local-offer") {
         await pc.setRemoteDescription(msg.sdp);
       }
@@ -359,6 +412,13 @@ async function onRemoteSdp(msg) {
   } catch (err) {
     showError("媒体协商失败：" + err.message);
   }
+}
+
+// 观看端始终静音起播（避免 Chrome 自动播放策略导致黑屏）；
+// 若共享流包含音频，显示"开启声音"按钮由用户手动解除静音
+function maybeShowUnmute(stream) {
+  const hasAudio = stream && stream.getAudioTracks().length > 0;
+  $("unmuteOverlay").classList.toggle("hidden", !hasAudio);
 }
 
 // ---------- 共享端 ----------
@@ -440,8 +500,10 @@ function makeDemoStream(code) {
 function startWatch(code) {
   room = code;
   role = "guest";
+  guestRejoinRetries = 0;
   showStage();
-  video.muted = false;
+  // 注意：video 保持静音（HTML muted 属性）。未静音的自动播放会被 Chrome 拦截，
+  // 表现为"已连接但黑屏"。有音频时由"开启声音"按钮解除静音。
   $("leaveBtn").classList.remove("hidden");
   history.replaceState(null, "", "/?room=" + room);
   setStatus("正在进入房间…");
@@ -515,6 +577,12 @@ $("copyBtn").addEventListener("click", async () => {
   } catch {
     window.prompt("请手动复制链接：", link);
   }
+});
+
+$("unmuteBtn").addEventListener("click", () => {
+  video.muted = false;
+  $("unmuteOverlay").classList.add("hidden");
+  video.play().catch(() => {});
 });
 
 // URL 参数：?room=XXX 自动进入观看；?demo=1 预勾选演示模式

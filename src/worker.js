@@ -36,14 +36,13 @@ export class RoomDO {
 
     const role = url.searchParams.get("role") === "host" ? "host" : "guest";
 
-    // 每个房间只允许 1 个 host + 1 个 guest（当前版本为 1 对 1）
-    if (this.ctx.getWebSockets(role).length > 0) {
-      const pair = new WebSocketPair();
-      // 标记 rejected：其随后断开时不向房内成员广播 peer-left
-      this.ctx.acceptWebSocket(pair[1], [role, "rejected"]);
-      pair[1].send(JSON.stringify({ type: "error", reason: "role-taken" }));
-      pair[1].close(4001, "role taken");
-      return new Response(null, { status: 101, webSocket: pair[0] });
+    // 同角色重连（如页面刷新）：顶掉旧连接。
+    // 旧 socket 的 close 事件可能晚于新连接到达 DO，若此时按 role-taken 拒绝，
+    // 用户每次刷新都会随机失败。顶掉后客户端靠 5 秒宽限期自愈（见 index.html）。
+    for (const old of this.ctx.getWebSockets(role)) {
+      try {
+        old.close(4002, "replaced");
+      } catch {}
     }
 
     const pair = new WebSocketPair();
@@ -83,7 +82,9 @@ export class RoomDO {
     }
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code) {
+    // 4002 = 被同角色新连接顶掉（页面刷新），新连接会立刻重建，无需广播
+    if (code === 4002) return;
     this.notifyPeerLeft(ws);
   }
 
