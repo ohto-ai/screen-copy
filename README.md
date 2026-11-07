@@ -8,6 +8,12 @@
 
 **在线体验：<https://live.ohtoai.top>** · 免安装，浏览器打开即用
 
+| 落地页 | 共享端 | 观看端 |
+|---|---|---|
+| ![落地页](docs/screenshots/landing.png) | ![共享端](docs/screenshots/host.png) | ![观看端](docs/screenshots/viewer.png) |
+
+观看端右下角实时显示连接路径（`内网/本机 ↔ 公网打洞`）、码率、RTT 与分辨率/帧率，方便确认媒体确实走的是 P2P 直连。
+
 部署在 Cloudflare 上，只需一个 Worker：
 
 - **静态页面**：共享端 / 观看端界面
