@@ -1,0 +1,25 @@
+# ScreenCopy —— 单 Worker 方案：托管静态页面 + Durable Object 房间信令
+name = "screen-copy"
+main = "src/worker.js"
+compatibility_date = "2025-10-01"
+
+# 自定义域名（要求 ohtoai.top 已作为 zone 托管在同一 Cloudflare 账号）
+# 注意：顶层键必须写在所有 [section] 之前
+routes = [
+  { pattern = "live.ohtoai.top", custom_domain = true }
+]
+
+# 静态资源（public/ 下的前端页面），由同一个 Worker 托管
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# 房间信令：每个房间码对应一个 Durable Object 实例，
+# 只转发 SDP/ICE 信令（几 KB），媒体流完全不经过这里
+[durable_objects]
+bindings = [{ name = "ROOM", class_name = "RoomDO" }]
+
+# 免费套餐要求 SQLite 存储类
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO"]

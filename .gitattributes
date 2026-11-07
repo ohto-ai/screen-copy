@@ -1,0 +1,4 @@
+# 统一换行符：仓库内一律 LF，Windows 工作区由 Git 自动处理
+* text=auto eol=lf
+*.png binary
+*.ico binary

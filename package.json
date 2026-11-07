@@ -1,0 +1,29 @@
+{
+  "name": "screen-copy",
+  "description": "P2P screen sharing between any two computers — media never touches the server. Cloudflare Worker + WebRTC.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ohto-ai/screen-copy.git"
+  },
+  "keywords": [
+    "webrtc",
+    "p2p",
+    "screen-sharing",
+    "cloudflare",
+    "workers",
+    "durable-objects"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
