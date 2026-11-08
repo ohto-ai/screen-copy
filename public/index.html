@@ -212,6 +212,7 @@ let lastBytes = 0, lastTs = 0;
 let closing = false;         // 主动挂断标记，避免误报"连接断开"
 let reconnectTimer = null;   // 对端刷新竞态的宽限期定时器
 let guestRejoinRetries = 0;  // 观看端信令断线自动重连次数
+let demoWorker = null;       // 演示模式的绘制 Worker
 
 // ---------- 工具 ----------
 
@@ -261,6 +262,7 @@ function cleanup() {
   if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+  if (demoWorker) { demoWorker.terminate(); demoWorker = null; }
   if (pc) { try { pc.close(); } catch {} pc = null; }
   if (localStream) {
     for (const t of localStream.getTracks()) { try { t.stop(); } catch {} }
@@ -540,30 +542,56 @@ function stopShare() {
   backToLanding();
 }
 
-// 演示模式：用画布动画代替屏幕采集，便于无屏幕采集环境下验证全链路
+// 演示模式共用的绘制指令（g=2D 上下文, t=秒, code=房间码；刻意不用模板字符串以便注入 Worker）
+const DEMO_DRAW_BODY = `
+  const grad = g.createLinearGradient(0, 0, 1280, 720);
+  grad.addColorStop(0, 'hsl(' + ((t * 40) % 360) + ' 70% 55%)');
+  grad.addColorStop(1, 'hsl(' + ((t * 40 + 120) % 360) + ' 70% 40%)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 1280, 720);
+  g.fillStyle = 'rgba(255,255,255,.92)';
+  g.textAlign = 'center';
+  g.font = 'bold 52px sans-serif';
+  g.fillText('ScreenCopy 演示流 · 房间 ' + code, 640, 330);
+  g.font = '34px Consolas, monospace';
+  g.fillText(new Date().toLocaleTimeString('zh-CN', { hour12: false }), 640, 400);
+  g.font = '24px sans-serif';
+  g.fillStyle = 'rgba(255,255,255,.65)';
+  g.fillText('如果你能看到这一行，说明 P2P 链路已打通', 640, 460);
+`;
+
+// 演示模式：canvas 动画代替屏幕采集。绘制优先放进 OffscreenCanvas + Worker——
+// Worker 的定时器不受"后台标签页限流"影响，共享端标签页切后台仍满帧发送。
+// （真实屏幕采集由系统合成器驱动，本就不受此限流影响。）
 function makeDemoStream(code) {
   const c = document.createElement("canvas");
   c.width = 1280; c.height = 720;
-  const g = c.getContext("2d");
-  const t0 = performance.now();
-  demoTimer = setInterval(() => {
-    const t = (performance.now() - t0) / 1000;
-    const grad = g.createLinearGradient(0, 0, 1280, 720);
-    grad.addColorStop(0, `hsl(${(t * 40) % 360} 70% 55%)`);
-    grad.addColorStop(1, `hsl(${(t * 40 + 120) % 360} 70% 40%)`);
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 1280, 720);
-    g.fillStyle = "rgba(255,255,255,.92)";
-    g.textAlign = "center";
-    g.font = "bold 52px sans-serif";
-    g.fillText("ScreenCopy 演示流 · 房间 " + code, 640, 330);
-    g.font = "34px Consolas, monospace";
-    g.fillText(new Date().toLocaleTimeString("zh-CN", { hour12: false }), 640, 400);
-    g.font = "24px sans-serif";
-    g.fillStyle = "rgba(255,255,255,.65)";
-    g.fillText("如果你能看到这一行，说明 P2P 链路已打通", 640, 460);
-  }, 33);
-  return c.captureStream(30);
+  const stream = c.captureStream(30); // 必须在 transferControlToOffscreen 之前创建
+
+  if (typeof c.transferControlToOffscreen === "function" && typeof Worker !== "undefined") {
+    const workerSrc = `
+      const code = ${JSON.stringify(code)};
+      onmessage = (e) => {
+        const g = e.data.getContext("2d");
+        const t0 = performance.now();
+        setInterval(() => {
+          const t = (performance.now() - t0) / 1000;
+          ${DEMO_DRAW_BODY}
+        }, 33);
+      };
+    `;
+    const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" })));
+    const off = c.transferControlToOffscreen();
+    worker.postMessage(off, [off]);
+    demoWorker = worker;
+  } else {
+    // 老浏览器兜底：主线程绘制（后台会被 Chrome 限流到约 1fps，仅影响演示模式观感）
+    const g = c.getContext("2d");
+    const t0 = performance.now();
+    const draw = new Function("g", "t", "code", DEMO_DRAW_BODY);
+    demoTimer = setInterval(() => draw(g, (performance.now() - t0) / 1000, code), 33);
+  }
+  return stream;
 }
 
 // ---------- 观看端 ----------
