@@ -68,6 +68,12 @@
 
   #adminPanel { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: 24px; }
   #adminPanel .card { width: 480px; }
+  #adminLogin input[type="password"] {
+    background: #0c0e12; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); padding: 10px 12px; font-size: 15px; text-align: center;
+    font-family: Consolas, monospace; letter-spacing: 2px;
+  }
+  #adminLogin input[type="password"]:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
   #roomTable { width: 100%; font-size: 13px; border-collapse: collapse; }
   #roomTable th, #roomTable td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; color: var(--dim); }
   #roomTable td:first-child { font-family: Consolas, monospace; color: var(--text); letter-spacing: 1px; }
@@ -156,12 +162,16 @@
     <div class="card">
       <h2>管理员</h2>
       <div id="adminLogin" style="display:flex; flex-direction:column; gap:10px;">
-        <input type="password" id="adminPass" placeholder="管理员密码">
+        <input type="password" id="adminPass" placeholder="管理员密码" autocomplete="current-password">
+        <label style="display:flex; gap:6px; align-items:center; font-size:12px; color:var(--dim); cursor:pointer;">
+          <input type="checkbox" id="adminRemember" checked> 在本机记住密码（localStorage，仅自己可见）
+        </label>
         <button id="adminLoginBtn" class="primary">登录</button>
       </div>
       <div id="adminRooms" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
         <div class="qrow"><span>活跃房间</span>
-          <button id="adminRefresh" style="margin-left:auto;">刷新</button>
+          <button id="adminLogout" style="margin-left:auto; font-size:12px; padding:4px 10px;">退出并清除记住的密码</button>
+          <button id="adminRefresh">刷新</button>
         </div>
         <table id="roomTable">
           <thead><tr><th>房间码</th><th>观看人数</th><th>活跃</th><th></th></tr></thead>
@@ -520,8 +530,9 @@ async function createViewerPc(id, admin) {
     const s = c.connectionState;
     if (s === "failed" || s === "closed") {
       destroyPeer(id); // 单个观看端失败不影响其他观看端
-    } else if (s === "connected" && !admin) {
-      setStatus(`P2P 已连接（${countHumanPeers()} 人观看）`, "ok");
+    } else if (s === "connected") {
+      $("placeholder").classList.add("hidden"); // 首条连接建立即隐藏"正在准备"转圈
+      if (!admin) setStatus(`P2P 已连接（${countHumanPeers()} 人观看）`, "ok");
     }
   };
   peers.set(id, { pc: c, admin });
@@ -911,6 +922,8 @@ $("qualityLive").addEventListener("change", (e) => {
 
 // ---------- 管理员面板 ----------
 
+const ADMIN_STORE_KEY = "sc_admin_pass";
+
 function showAdmin() {
   $("landing").classList.add("hidden");
   $("adminPanel").classList.remove("hidden");
@@ -918,6 +931,16 @@ function showAdmin() {
     $("adminLogin").classList.add("hidden");
     $("adminRooms").classList.remove("hidden");
     refreshRooms();
+    return;
+  }
+  const saved = localStorage.getItem(ADMIN_STORE_KEY);
+  if (saved) {
+    // 本机记住的密码：静默自动登录
+    $("adminLogin").classList.remove("hidden");
+    $("adminRooms").classList.add("hidden");
+    $("adminLoginBtn").disabled = true;
+    $("adminLoginBtn").textContent = "自动登录中…";
+    tryLogin(saved, true).catch(() => {});
   } else {
     $("adminLogin").classList.remove("hidden");
     $("adminRooms").classList.add("hidden");
@@ -925,25 +948,48 @@ function showAdmin() {
   }
 }
 
-$("adminLoginBtn").addEventListener("click", async () => {
+async function tryLogin(password, auto) {
   try {
     const r = await fetch("/admin/login", {
       method: "POST",
-      body: JSON.stringify({ password: $("adminPass").value }),
+      body: JSON.stringify({ password }),
     });
     const d = await r.json();
     if (!r.ok || !d.token) {
-      alert(d.error === "too-many-attempts" ? "尝试过多，请 15 分钟后再试" : "密码错误");
-      return;
+      if (auto) localStorage.removeItem(ADMIN_STORE_KEY); // 密码已失效，清除重填
+      $("adminLoginBtn").disabled = false;
+      $("adminLoginBtn").textContent = "登录";
+      if (!auto) alert(d.error === "too-many-attempts" ? "尝试过多，请 15 分钟后再试" : "密码错误");
+      showAdmin();
+      return false;
     }
     adminToken = d.token;
+    $("adminLoginBtn").disabled = false;
+    $("adminLoginBtn").textContent = "登录";
     $("adminLogin").classList.add("hidden");
     $("adminRooms").classList.remove("hidden");
     refreshRooms();
-  } catch {}
+    return true;
+  } catch {
+    $("adminLoginBtn").disabled = false;
+    $("adminLoginBtn").textContent = "登录";
+    return false;
+  }
+}
+
+$("adminLoginBtn").addEventListener("click", async () => {
+  const pass = $("adminPass").value;
+  if (!pass) { $("adminPass").focus(); return; }
+  const ok = await tryLogin(pass, false);
+  if (ok && $("adminRemember").checked) localStorage.setItem(ADMIN_STORE_KEY, pass);
 });
 $("adminPass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("adminLoginBtn").click(); });
 $("adminRefresh").addEventListener("click", refreshRooms);
+$("adminLogout").addEventListener("click", () => {
+  adminToken = null;
+  localStorage.removeItem(ADMIN_STORE_KEY);
+  showAdmin();
+});
 $("adminBack").addEventListener("click", () => {
   adminToken = null;
   $("adminPanel").classList.add("hidden");

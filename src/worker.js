@@ -192,6 +192,7 @@ export class RoomDO {
       try { v.send(JSON.stringify({ type: "host-ready" })); } catch {}
       await this.ctx.storage.put("ann:" + vid, Date.now());
     }
+    this.dir("touch", { code: await this.roomCode(), viewers: this.viewerCount() }).catch(() => {});
   }
 
   // 通知 host 有观看端就绪，并给观看端回执；记录 ann 标记（host 刷新后免重输口令）
@@ -322,7 +323,9 @@ export class RoomDO {
       }
       await this.ctx.storage.delete("ann:" + id); // 清认证标记
       this.passAttempts.delete(ws);
-      this.dir("touch", { code: await this.roomCode(), viewers: this.viewerCount() }).catch(() => {});
+      // 关闭回调触发时该 socket 可能尚未从列表移除，统计时排除自己
+      const viewers = this.ctx.getWebSockets("guest").filter((x) => x !== ws && !this.isAdmin(x)).length;
+      this.dir("touch", { code: await this.roomCode(), viewers }).catch(() => {});
     }
   }
 
@@ -374,11 +377,9 @@ export class DirectoryDO {
       return Response.json({ ok: true });
     }
     if (url.pathname === "/touch") {
-      sql.exec(
-        "INSERT INTO rooms (code, viewers, seen) VALUES (?, ?, ?) " +
-        "ON CONFLICT(code) DO UPDATE SET seen = excluded.seen, viewers = excluded.viewers",
-        body.code, body.viewers ?? 0, now,
-      );
+      // 只更新已注册的房间：观看端连接/断开的心跳不得凭空创建目录条目
+      // （否则随便改 URL 访问不存在的房间码也会被记录进管理员列表）
+      sql.exec("UPDATE rooms SET seen = ?, viewers = ? WHERE code = ?", now, body.viewers ?? 0, body.code);
       return Response.json({ ok: true });
     }
     if (url.pathname === "/unregister") {
