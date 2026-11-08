@@ -66,6 +66,12 @@
     border: 1px solid var(--border); display: none;
   }
 
+  #adminPanel { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: 24px; }
+  #adminPanel .card { width: 480px; }
+  #roomTable { width: 100%; font-size: 13px; border-collapse: collapse; }
+  #roomTable th, #roomTable td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; color: var(--dim); }
+  #roomTable td:first-child { font-family: Consolas, monospace; color: var(--text); letter-spacing: 1px; }
+
   /* 播放区 */
   #stage { flex: 1; position: relative; background: #000; min-width: 0; }
   #video { width: 100%; height: 100%; object-fit: contain; display: block; }
@@ -100,6 +106,7 @@
   <div id="roomInfo" class="hidden">
     <span>房间</span><span id="roomCode"></span>
     <button id="copyBtn" title="复制观看链接">复制观看链接</button>
+    <span id="viewerBadge" class="badge hidden"></span>
     <span id="netBadge" class="badge hidden"></span>
   </div>
 </header>
@@ -118,6 +125,7 @@
           <option value="smooth">流畅 · 弱网优先</option>
         </select>
       </div>
+      <button id="restoreBtn" class="primary hidden"></button>
       <button id="shareBtn" class="primary">开始共享</button>
       <div id="shareLink"></div>
     </div>
@@ -126,6 +134,26 @@
       <p>打开对方发给你的链接会自动进入观看；也可以手动输入房间码。</p>
       <input type="text" id="roomInput" placeholder="房间码，如 K7P2XQ" maxlength="8" autocomplete="off">
       <button id="watchBtn" class="primary">进入观看</button>
+    </div>
+  </section>
+
+  <section id="adminPanel" class="hidden">
+    <div class="card">
+      <h2>管理员</h2>
+      <div id="adminLogin" style="display:flex; flex-direction:column; gap:10px;">
+        <input type="password" id="adminPass" placeholder="管理员密码">
+        <button id="adminLoginBtn" class="primary">登录</button>
+      </div>
+      <div id="adminRooms" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+        <div class="qrow"><span>活跃房间</span>
+          <button id="adminRefresh" style="margin-left:auto;">刷新</button>
+        </div>
+        <table id="roomTable">
+          <thead><tr><th>房间码</th><th>观看人数</th><th>活跃</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <button id="adminBack" class="danger">返回首页</button>
     </div>
   </section>
 
@@ -203,16 +231,23 @@ let currentQuality = "hd";
 let role = null;        // "host" | "guest"
 let room = null;        // 房间码
 let ws = null;          // 信令 WebSocket
-let pc = null;          // RTCPeerConnection
+let pc = null;          // 观看端自己的 RTCPeerConnection（共享端用 peers Map）
 let localStream = null; // 共享端本地流
-let demoTimer = null;   // 演示模式的画布动画定时器
-let offerSent = false;
+let demoTimer = null;   // 演示模式的画布动画定时器（老浏览器兜底路径）
 let statsTimer = null;
 let lastBytes = 0, lastTs = 0;
 let closing = false;         // 主动挂断标记，避免误报"连接断开"
 let reconnectTimer = null;   // 对端刷新竞态的宽限期定时器
 let guestRejoinRetries = 0;  // 观看端信令断线自动重连次数
 let demoWorker = null;       // 演示模式的绘制 Worker
+let waitingForHost = false;  // 观看端：共享端暂时离开（可能只是刷新）
+let hostPingTimer = null;    // 共享端心跳（刷新目录活跃时间）
+let adminToken = null;       // 管理员令牌（登录后获得）
+let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
+let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
+
+const MAX_VIEWERS = 8;   // 普通观看端上限（与 Worker 端保持一致）
+const peers = new Map(); // 共享端：viewerId → { pc, admin }
 
 // ---------- 工具 ----------
 
@@ -236,6 +271,7 @@ function showError(text) {
 
 function showStage() {
   $("landing").classList.add("hidden");
+  $("adminPanel").classList.add("hidden");
   $("stage").classList.remove("hidden");
   $("roomInfo").classList.remove("hidden");
   $("roomCode").textContent = room;
@@ -243,19 +279,30 @@ function showStage() {
 
 function backToLanding() {
   closing = true;
+  const fromAdmin = cameFromAdmin && adminToken;
   cleanup();
+  sessionStorage.removeItem("sc_host_room");
   history.replaceState(null, "", location.pathname);
   $("roomInfo").classList.add("hidden");
   $("netBadge").classList.add("hidden");
+  $("viewerBadge").classList.add("hidden");
   $("mediaStats").classList.add("hidden");
   $("errorBox").classList.add("hidden");
   $("stage").classList.add("hidden");
-  $("landing").classList.remove("hidden");
+  $("landing").classList.add("hidden");
+  $("qualityLive").classList.add("hidden");
+  if (fromAdmin) {
+    // 管理员隐身观看结束 → 回到管理面板
+    $("adminPanel").classList.remove("hidden");
+    $("adminRooms").classList.remove("hidden");
+    refreshRooms();
+  } else {
+    $("landing").classList.remove("hidden");
+  }
   $("shareBtn").disabled = false;
   $("watchBtn").disabled = false;
   $("shareLink").style.display = "none";
   $("shareLink").textContent = "";
-  $("qualityLive").classList.add("hidden");
 }
 
 function cleanup() {
@@ -263,6 +310,9 @@ function cleanup() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
   if (demoWorker) { demoWorker.terminate(); demoWorker = null; }
+  if (hostPingTimer) { clearInterval(hostPingTimer); hostPingTimer = null; }
+  for (const [, p] of peers) { try { p.pc.close(); } catch {} }
+  peers.clear();
   if (pc) { try { pc.close(); } catch {} pc = null; }
   if (localStream) {
     for (const t of localStream.getTracks()) { try { t.stop(); } catch {} }
@@ -272,27 +322,32 @@ function cleanup() {
   video.srcObject = null;
   video.muted = true;
   $("unmuteOverlay").classList.add("hidden");
-  offerSent = false;
+  waitingForHost = false;
   lastBytes = 0; lastTs = 0;
 }
 
-// 应用画质预设：contentHint 立即作用于采集轨道；编码参数作用于 RTP 发送端
-async function applyQualityPreset(name) {
+// 应用画质预设：contentHint 立即作用于采集轨道；编码参数作用于 RTP 发送端。
+// 共享端有多个观看连接时，应用到全部（画质是全局档位）。
+async function applyQualityPreset(name, targetPc) {
   const preset = QUALITY_PRESETS[name] || QUALITY_PRESETS.hd;
   const track = localStream?.getVideoTracks()[0];
   if (track && preset.contentHint) track.contentHint = preset.contentHint;
-  if (!pc) return;
-  const sender = pc.getSenders().find((s) => s.track === track);
-  if (!sender) return;
-  try {
-    const p = sender.getParameters();
-    if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-    p.encodings[0].maxBitrate = preset.maxBitrate;
-    p.encodings[0].degradationPreference = preset.degradationPreference;
-    p.encodings[0].scaleResolutionDownBy = 1; // 禁止发送端主动降分辨率
-    await sender.setParameters(p);
-  } catch {
-    // 个别浏览器不支持部分参数时静默忽略
+  const targets = targetPc ? [targetPc]
+    : role === "host" ? [...peers.values()].map((p) => p.pc)
+    : pc ? [pc] : [];
+  for (const c of targets) {
+    const sender = c.getSenders().find((s) => s.track === track);
+    if (!sender) continue;
+    try {
+      const p = sender.getParameters();
+      if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+      p.encodings[0].maxBitrate = preset.maxBitrate;
+      p.encodings[0].degradationPreference = preset.degradationPreference;
+      p.encodings[0].scaleResolutionDownBy = 1; // 禁止发送端主动降分辨率
+      await sender.setParameters(p);
+    } catch {
+      // 个别浏览器不支持部分参数时静默忽略
+    }
   }
 }
 
@@ -300,7 +355,9 @@ async function applyQualityPreset(name) {
 
 function wsConnect(onOpen) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(room)}&role=${role}`);
+  const params = new URLSearchParams({ room, role: adminToken && role === "guest" ? "admin" : role });
+  if (adminToken && role === "guest") params.set("token", adminToken);
+  ws = new WebSocket(`${proto}://${location.host}/ws?` + params.toString());
   ws.onopen = onOpen;
   ws.onmessage = (e) => {
     let msg;
@@ -334,68 +391,119 @@ function handleSignal(msg) {
     case "welcome":
       setStatus(role === "host" ? "等待观看端加入… 把链接发给对方" : "已连接信令，等待共享端…");
       break;
-    case "peer-joined": // host：观看端已就位（或刷新后重新接入）
-      clearTimeout(reconnectTimer);
-      if (pc) { try { pc.close(); } catch {} pc = null; }
-      offerSent = false;
-      setStatus("对方已加入，正在建立 P2P 连接…");
-      if (role === "host") makeOffer();
+    case "viewer-joined": // host：观看端上线（admin 隐身，不进计数与提示）
+      if (!msg.admin) setStatus(`观看端已加入，正在建立 P2P 连接…（${countHumanPeers() + 1} 人观看）`);
+      createViewerPc(msg.id, !!msg.admin);
       break;
-    case "peer-ready": // guest：已进入房间
-      clearTimeout(reconnectTimer);
-      if (pc) { try { pc.close(); } catch {} pc = null; }
-      offerSent = false;
-      setStatus("已进入房间，等待画面…");
-      if (role === "host") makeOffer(); // 观看端先于共享端进房的情况
+    case "viewer-left": // host：观看端下线
+      destroyPeer(msg.id);
       break;
-    case "peer-left":
-      // 对端可能只是刷新页面（DO 顶掉旧连接后，新旧 socket 的 close/joined 事件会乱序到达）。
-      // 宽限 5 秒：期间任何新信令都会取消定时器；若届时连接仍存活也不拆除
+    case "host-ready": // guest：共享端在线（可能刚从刷新中恢复）
       clearTimeout(reconnectTimer);
-      setStatus("对端连接刷新中，等待重新接入…");
-      reconnectTimer = setTimeout(() => {
-        if (pc && (pc.connectionState === "connected" || pc.connectionState === "connecting")) return;
-        if (pc) { try { pc.close(); } catch {} pc = null; }
-        offerSent = false;
-        $("mediaStats").classList.add("hidden");
-        if (role === "host") {
-          $("placeholder").classList.remove("hidden");
-          $("placeholderText").textContent = "观看端已离开。对方打开链接后会自动恢复连接。";
-          setStatus("等待观看端加入… 把链接发给对方");
-        } else {
-          video.srcObject = null;
-          setStatus("对方已断开", "bad");
-        }
-      }, 5000);
+      waitingForHost = false;
+      setStatus("共享端在线，等待画面…");
+      break;
+    case "host-offline": // guest：房间存在但共享端不在线
+      setStatus("共享端当前不在线，等待其开始共享…");
+      break;
+    case "host-left": // guest：共享端离开（可能只是刷新页面）
+      handleHostLeft();
       break;
     case "error":
-      showError(msg.reason === "role-taken"
-        ? "该房间此角色已被占用（当前版本仅支持 1 对 1）。请返回后重试或更换房间。"
-        : "信令错误：" + (msg.reason || "unknown"));
+      if (msg.reason === "room-full") {
+        showError(`房间已满（普通观看上限 ${msg.max || MAX_VIEWERS} 人）。`);
+      } else if (msg.reason === "role-taken") {
+        showError("该房间此角色已被占用。请返回后重试。");
+      } else {
+        showError("信令错误：" + (msg.reason || "unknown"));
+      }
       break;
     case "sdp":
       onRemoteSdp(msg);
       break;
     case "ice":
       clearTimeout(reconnectTimer);
-      if (pc && msg.candidate && pc.remoteDescription) {
+      if (role === "host") {
+        const p = peers.get(msg.from);
+        if (p && msg.candidate && p.pc.remoteDescription) {
+          p.pc.addIceCandidate(msg.candidate).catch(() => {});
+        }
+      } else if (pc && msg.candidate && pc.remoteDescription) {
         pc.addIceCandidate(msg.candidate).catch(() => {});
       }
       break;
     case "bye":
-      clearTimeout(reconnectTimer);
-      if (pc) { try { pc.close(); } catch {} pc = null; }
-      offerSent = false;
       if (role === "host") {
-        setStatus("观看端已离开，等待新的观看端…");
-        $("placeholder").classList.remove("hidden");
-        $("placeholderText").textContent = "观看端已离开。对方打开链接后会自动恢复连接。";
+        if (msg.from) destroyPeer(msg.from); // 单个观看端主动离开
       } else {
-        video.srcObject = null;
-        setStatus("对方已停止共享", "bad");
+        handleHostStopped(); // 共享端主动停止（广播）
       }
       break;
   }
+}
+
+// ---------- 共享端：多观看端管理 ----------
+
+function countHumanPeers() {
+  let n = 0;
+  for (const p of peers.values()) if (!p.admin) n++;
+  return n;
+}
+
+function updateViewerCount() {
+  const b = $("viewerBadge");
+  if (role !== "host") return;
+  const n = countHumanPeers();
+  b.textContent = `👁 ${n} 人观看`;
+  b.classList.remove("hidden");
+}
+
+async function createViewerPc(id, admin) {
+  if (!localStream || peers.has(id)) return;
+  const c = new RTCPeerConnection(iceConfig);
+  for (const track of localStream.getTracks()) c.addTrack(track, localStream);
+  c.onicecandidate = (e) => {
+    if (e.candidate) send({ type: "ice", to: id, candidate: e.candidate.toJSON() });
+  };
+  c.onconnectionstatechange = () => {
+    const s = c.connectionState;
+    if (s === "failed" || s === "closed") {
+      destroyPeer(id); // 单个观看端失败不影响其他观看端
+    } else if (s === "connected" && !admin) {
+      setStatus(`P2P 已连接（${countHumanPeers()} 人观看）`, "ok");
+    }
+  };
+  peers.set(id, { pc: c, admin });
+  updateViewerCount();
+  applyQualityPreset(currentQuality); // 对所有连接（含新开）应用画质
+  await c.setLocalDescription(await c.createOffer());
+  gatherAndSend(c, (desc) => send({ type: "sdp", kind: "offer", to: id, sdp: desc }));
+}
+
+function destroyPeer(id) {
+  const p = peers.get(id);
+  if (!p) return;
+  peers.delete(id);
+  try { p.pc.close(); } catch {}
+  updateViewerCount();
+  if (role === "host" && !p.admin) setStatus(`观看端已离开（当前 ${countHumanPeers()} 人）`);
+}
+
+// ---------- 观看端 ----------
+
+// 共享端暂时离开（大概率是刷新页面）：保连接等待，其回来会收到 host-ready + 新 offer
+function handleHostLeft() {
+  clearTimeout(reconnectTimer);
+  waitingForHost = true;
+  setStatus("共享端暂时离开，等待其回来…", "bad");
+  $("mediaStats").classList.add("hidden");
+}
+
+function handleHostStopped() {
+  clearTimeout(reconnectTimer);
+  setStatus("对方已停止共享", "bad");
+  if (pc) { try { pc.close(); } catch {} pc = null; }
+  video.srcObject = null;
 }
 
 // ---------- WebRTC ----------
@@ -416,6 +524,11 @@ function newPeerConnection() {
     } else if (s === "connecting") {
       setStatus("正在打洞 / 协商…");
     } else if (s === "failed") {
+      if (waitingForHost) {
+        // 共享端正在刷新中，别拿"打洞失败"吓用户
+        setStatus("等待共享端回来…", "bad");
+        return;
+      }
       setStatus("P2P 连接失败", "bad");
       $("netBadge").classList.remove("ok");
       $("netBadge").classList.add("bad");
@@ -432,36 +545,31 @@ function newPeerConnection() {
   return c;
 }
 
-// 收集完所有 ICE 候选后一次性发送（非 trickle，信令只需一来一回，抗弱网）
-// 注意：必须在发送那一刻读取 pc.localDescription——候选是收集过程中逐个填入的，
-// 提前捕获的快照里没有候选，会导致对端拿不到候选、ICE 永远无法开始
-function sendLocalDescription(kind) {
+// 收集完所有 ICE 候选后一次性发送（非 trickle，信令只需一来一回，抗弱网）。
+// 必须在发送那一刻读取 pc.localDescription——候选是收集过程中逐个填入的，
+// 提前捕获的快照里没有候选，会导致对端拿不到候选、ICE 永远无法开始。
+// 3 秒兜底：即使收集未完成也发送（弱网下部分候选优于无候选）。
+function gatherAndSend(pc2, send) {
   const trySend = () => {
-    if (offerSent || !pc) return;
-    offerSent = true;
-    send({ type: "sdp", kind, sdp: pc.localDescription });
+    if (pc2.__sent) return;
+    pc2.__sent = true;
+    send(pc2.localDescription);
   };
-  // 正常路径：收集完成时发送；3 秒兜底：即使收集未完成也发送（弱网下部分候选优于无候选）
   const t = setTimeout(trySend, 3000);
-  pc.onicegatheringstatechange = () => {
-    if (pc.iceGatheringState === "complete") { clearTimeout(t); trySend(); }
+  pc2.onicegatheringstatechange = () => {
+    if (pc2.iceGatheringState === "complete") { clearTimeout(t); trySend(); }
   };
 }
 
-async function makeOffer() {
-  if (!localStream || pc) return;
-  pc = newPeerConnection();
-  for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
-  applyQualityPreset(currentQuality); // 发送端编码参数（contentHint 已在采集时设置）
-  // 接收端可能回传音频/视频之外的协商，保持默认即可
-  await pc.setLocalDescription(await pc.createOffer());
-  sendLocalDescription("offer");
-}
+// 观看端从不主动 offer；1:1 时代的 makeOffer 已由 createViewerPc（多观看端）取代
+
 
 async function onRemoteSdp(msg) {
   try {
-    if (msg.kind === "offer" && role === "guest") {
+    if (msg.kind === "offer") {
+      // 观看端（含隐身管理员）：收到 offer 建立自己的连接
       clearTimeout(reconnectTimer);
+      waitingForHost = false;
       if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
       pc = newPeerConnection();
       pc.ontrack = (e) => {
@@ -471,11 +579,11 @@ async function onRemoteSdp(msg) {
       };
       await pc.setRemoteDescription(msg.sdp);
       await pc.setLocalDescription(await pc.createAnswer());
-      sendLocalDescription("answer");
-    } else if (msg.kind === "answer" && role === "host" && pc) {
-      clearTimeout(reconnectTimer);
-      if (pc.signalingState === "have-local-offer") {
-        await pc.setRemoteDescription(msg.sdp);
+      gatherAndSend(pc, (desc) => send({ type: "sdp", kind: "answer", sdp: desc }));
+    } else if (msg.kind === "answer" && role === "host") {
+      const p = peers.get(msg.from);
+      if (p && p.pc.signalingState === "have-local-offer") {
+        await p.pc.setRemoteDescription(msg.sdp);
       }
     }
   } catch (err) {
@@ -492,8 +600,10 @@ function maybeShowUnmute(stream) {
 
 // ---------- 共享端 ----------
 
-async function startShare() {
-  room = genCode();
+async function startShare(codeOverride) {
+  room = codeOverride || genCode(); // 刷新恢复时保持原房间码
+  sessionStorage.setItem("sc_host_room", room); // 标记本标签页是共享端（刷新恢复用）
+  sessionStorage.setItem("sc_host_demo", $("demoMode").checked ? "1" : "0");
   role = "host";
   $("shareBtn").disabled = true;
   const link = `${location.origin}/?room=${room}`;
@@ -525,8 +635,11 @@ async function startShare() {
   $("stopBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
   $("qualityLive").value = currentQuality;
+  updateViewerCount();
   await applyQualityPreset(currentQuality); // 采集轨道的 contentHint
   history.replaceState(null, "", "/?room=" + room);
+  // 心跳：让目录中的房间保持"活跃"（管理员房间列表依赖它）
+  hostPingTimer = setInterval(() => send({ type: "ping" }), 4 * 60 * 1000);
 
   const linkBox = $("shareLink");
   linkBox.textContent = link;
@@ -596,9 +709,11 @@ function makeDemoStream(code) {
 
 // ---------- 观看端 ----------
 
-async function startWatch(code) {
+async function startWatch(code, opts = {}) {
   room = code;
   role = "guest";
+  adminToken = opts.adminToken || null;
+  cameFromAdmin = !!opts.adminToken;
   guestRejoinRetries = 0;
   await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
   showStage();
@@ -617,9 +732,13 @@ const CAND_LABEL = {
 };
 
 async function refreshStats() {
-  if (!pc) return;
+  // 共享端取第一条（非隐身）观看连接的发送统计；观看端取自己的接收统计
+  const activePc = role === "host"
+    ? [...peers.values()].find((p) => !p.admin)?.pc || null
+    : pc;
+  if (!activePc) return;
   try {
-    const stats = await pc.getStats();
+    const stats = await activePc.getStats();
     let pair = null, lo = null, ro = null, bytes = null, fps = null;
     stats.forEach((r) => {
       if (r.type === "candidate-pair" && !pair) {
@@ -652,7 +771,8 @@ async function refreshStats() {
 
 // ---------- 事件绑定 ----------
 
-$("shareBtn").addEventListener("click", startShare);
+$("shareBtn").addEventListener("click", () => startShare());
+$("restoreBtn").addEventListener("click", () => { if (pendingHostRoom) startShare(pendingHostRoom); });
 $("stopBtn").addEventListener("click", stopShare);
 $("leaveBtn").addEventListener("click", () => { send({ type: "bye" }); backToLanding(); });
 $("retryBtn").addEventListener("click", backToLanding);
@@ -696,13 +816,94 @@ $("qualityLive").addEventListener("change", (e) => {
   applyQualityPreset(currentQuality);
 });
 
-// URL 参数：?room=XXX 自动进入观看；?demo=1 预勾选演示模式
+// ---------- 管理员面板 ----------
+
+function showAdmin() {
+  $("landing").classList.add("hidden");
+  $("adminPanel").classList.remove("hidden");
+  if (adminToken) {
+    $("adminLogin").classList.add("hidden");
+    $("adminRooms").classList.remove("hidden");
+    refreshRooms();
+  } else {
+    $("adminLogin").classList.remove("hidden");
+    $("adminRooms").classList.add("hidden");
+    $("adminPass").focus();
+  }
+}
+
+$("adminLoginBtn").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ password: $("adminPass").value }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.token) {
+      alert(d.error === "too-many-attempts" ? "尝试过多，请 15 分钟后再试" : "密码错误");
+      return;
+    }
+    adminToken = d.token;
+    $("adminLogin").classList.add("hidden");
+    $("adminRooms").classList.remove("hidden");
+    refreshRooms();
+  } catch {}
+});
+$("adminPass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("adminLoginBtn").click(); });
+$("adminRefresh").addEventListener("click", refreshRooms);
+$("adminBack").addEventListener("click", () => {
+  adminToken = null;
+  $("adminPanel").classList.add("hidden");
+  $("landing").classList.remove("hidden");
+});
+
+async function refreshRooms() {
+  try {
+    const r = await fetch("/admin/rooms?token=" + encodeURIComponent(adminToken));
+    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌过期重新登录
+    const d = await r.json();
+    const tb = $("roomTable").querySelector("tbody");
+    tb.innerHTML = "";
+    if (!(d.rooms || []).length) {
+      tb.innerHTML = `<tr><td colspan="4">当前没有活跃房间</td></tr>`;
+      return;
+    }
+    for (const row of d.rooms || []) {
+      const tr = document.createElement("tr");
+      const mins = Math.max(1, Math.round((Date.now() - Number(row.seen)) / 60000));
+      tr.innerHTML = `<td>${row.code}</td><td>${row.viewers}</td><td>${mins} 分钟前</td>`;
+      const td = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.textContent = "隐身观看";
+      btn.addEventListener("click", () => startWatch(row.code, { adminToken }));
+      td.appendChild(btn);
+      tr.appendChild(td);
+      tb.appendChild(tr);
+    }
+  } catch {}
+}
+
+// URL 参数：?room=XXX 自动进入观看；?demo=1 预勾选演示模式；/admin 或 ?admin 管理面板
 (function init() {
   const p = new URLSearchParams(location.search);
   if (p.get("demo") === "1") $("demoMode").checked = true;
+  if (location.pathname === "/admin" || p.has("admin")) {
+    showAdmin();
+    return;
+  }
   const r = (p.get("room") || "").toUpperCase();
   if (r && /^[A-Z0-9-]{4,32}$/.test(r)) {
-    startWatch(r);
+    if (sessionStorage.getItem("sc_host_room") === r) {
+      // 共享端刷新：提供一键恢复（保持原房间码与观看链接），而不是误当观看端
+      pendingHostRoom = r;
+      if (sessionStorage.getItem("sc_host_demo") === "1") $("demoMode").checked = true;
+      const btn = $("restoreBtn");
+      btn.textContent = `恢复共享（房间 ${r}）`;
+      btn.classList.remove("hidden");
+      $("roomInput").value = r;
+    } else {
+      startWatch(r);
+    }
   }
 })();
 </script>

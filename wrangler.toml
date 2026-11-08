@@ -19,12 +19,18 @@ TURN_KEY_ID = "e93a6f95557065fc7dfd3ae8061d1651"
 directory = "./public"
 binding = "ASSETS"
 
-# 房间信令：每个房间码对应一个 Durable Object 实例，
-# 只转发 SDP/ICE 信令（几 KB），媒体流完全不经过这里
+# 房间信令：每个房间码一个 RoomDO；DirectoryDO 为全局房间目录（管理员房间列表）
 [durable_objects]
-bindings = [{ name = "ROOM", class_name = "RoomDO" }]
+bindings = [
+  { name = "ROOM", class_name = "RoomDO" },
+  { name = "DIRECTORY", class_name = "DirectoryDO" },
+]
 
 # 免费套餐要求 SQLite 存储类
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RoomDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DirectoryDO"]
