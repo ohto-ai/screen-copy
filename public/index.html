@@ -90,6 +90,20 @@
   #unmuteOverlay {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 5;
   }
+  #passBox {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .8); z-index: 6;
+  }
+  #passCard {
+    display: flex; flex-direction: column; gap: 10px; align-items: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 24px 32px;
+  }
+  #passCard input {
+    background: #0c0e12; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); padding: 8px 12px; font-size: 15px; width: 180px; text-align: center;
+    font-family: Consolas, monospace; letter-spacing: 2px;
+  }
+  #passErr { color: var(--bad); font-size: 12px; min-height: 18px; }
   #topRight {
     position: absolute; right: 12px; top: 12px; display: flex; gap: 8px;
   }
@@ -125,6 +139,7 @@
           <option value="smooth">流畅 · 弱网优先</option>
         </select>
       </div>
+      <input type="text" id="roomPass" placeholder="房间口令（可选，4-8 位，防链接外泄）" maxlength="8" autocomplete="off">
       <button id="restoreBtn" class="primary hidden"></button>
       <button id="shareBtn" class="primary">开始共享</button>
       <div id="shareLink"></div>
@@ -165,6 +180,14 @@
     </div>
     <div id="unmuteOverlay" class="hidden">
       <button id="unmuteBtn" class="primary">🔊 开启声音</button>
+    </div>
+    <div id="passBox" class="hidden">
+      <div id="passCard">
+        <div>此房间需要口令</div>
+        <input type="password" id="passInput" placeholder="房间口令" maxlength="8" autocomplete="off">
+        <div id="passErr"></div>
+        <button id="passBtn" class="primary">进入</button>
+      </div>
     </div>
     <div id="topRight">
       <select id="qualityLive" class="hidden" title="画质（切换即时生效）">
@@ -242,6 +265,8 @@ let guestRejoinRetries = 0;  // 观看端信令断线自动重连次数
 let demoWorker = null;       // 演示模式的绘制 Worker
 let waitingForHost = false;  // 观看端：共享端暂时离开（可能只是刷新）
 let hostPingTimer = null;    // 共享端心跳（刷新目录活跃时间）
+let iceReconnectTimer = null; // 观看端 ICE 断线自愈定时器
+let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
 let adminToken = null;       // 管理员令牌（登录后获得）
 let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
 let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
@@ -282,6 +307,7 @@ function backToLanding() {
   const fromAdmin = cameFromAdmin && adminToken;
   cleanup();
   sessionStorage.removeItem("sc_host_room");
+  sessionStorage.removeItem("sc_host_pass");
   history.replaceState(null, "", location.pathname);
   $("roomInfo").classList.add("hidden");
   $("netBadge").classList.add("hidden");
@@ -308,6 +334,7 @@ function backToLanding() {
 function cleanup() {
   if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (iceReconnectTimer) { clearTimeout(iceReconnectTimer); iceReconnectTimer = null; }
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
   if (demoWorker) { demoWorker.terminate(); demoWorker = null; }
   if (hostPingTimer) { clearInterval(hostPingTimer); hostPingTimer = null; }
@@ -389,7 +416,15 @@ function send(obj) {
 function handleSignal(msg) {
   switch (msg.type) {
     case "welcome":
-      setStatus(role === "host" ? "等待观看端加入… 把链接发给对方" : "已连接信令，等待共享端…");
+      if (role === "host") {
+        // 进房第一件事：登记房间口令（null = 无口令）
+        const savedPass = sessionStorage.getItem("sc_host_pass");
+        send({ type: "room-pass", pass: savedPass || null });
+        setStatus("等待观看端加入… 把链接发给对方");
+      } else {
+        setStatus("已连接信令服务器…");
+        if (msg.needPass) showPassBox();
+      }
       break;
     case "viewer-joined": // host：观看端上线（admin 隐身，不进计数与提示）
       if (!msg.admin) setStatus(`观看端已加入，正在建立 P2P 连接…（${countHumanPeers() + 1} 人观看）`);
@@ -401,10 +436,17 @@ function handleSignal(msg) {
     case "host-ready": // guest：共享端在线（可能刚从刷新中恢复）
       clearTimeout(reconnectTimer);
       waitingForHost = false;
+      hidePassBox();
       setStatus("共享端在线，等待画面…");
       break;
     case "host-offline": // guest：房间存在但共享端不在线
       setStatus("共享端当前不在线，等待其开始共享…");
+      break;
+    case "room-not-found": // guest：房间码不存在或已过期
+      showError("房间不存在或已过期。请核对房间码 / 链接是否正确。");
+      break;
+    case "need-pass": // guest：需要房间口令
+      showPassBox();
       break;
     case "host-left": // guest：共享端离开（可能只是刷新页面）
       handleHostLeft();
@@ -412,6 +454,10 @@ function handleSignal(msg) {
     case "error":
       if (msg.reason === "room-full") {
         showError(`房间已满（普通观看上限 ${msg.max || MAX_VIEWERS} 人）。`);
+      } else if (msg.reason === "bad-pass") {
+        // 口令错误：在口令框内提示并允许重试
+        showPassBox();
+        $("passErr").textContent = "口令错误，请重试（连续 5 次将被断开）";
       } else if (msg.reason === "role-taken") {
         showError("该房间此角色已被占用。请返回后重试。");
       } else {
@@ -459,7 +505,12 @@ function updateViewerCount() {
 }
 
 async function createViewerPc(id, admin) {
-  if (!localStream || peers.has(id)) return;
+  if (!localStream) return;
+  if (peers.has(id)) {
+    // rejoin 自愈：同 id 重建，旧的直接替换
+    try { peers.get(id).pc.close(); } catch {}
+    peers.delete(id);
+  }
   const c = new RTCPeerConnection(iceConfig);
   for (const track of localStream.getTracks()) c.addTrack(track, localStream);
   c.onicecandidate = (e) => {
@@ -491,6 +542,37 @@ function destroyPeer(id) {
 
 // ---------- 观看端 ----------
 
+// 房间口令框
+function showPassBox() {
+  const box = $("passBox");
+  if (!box.classList.contains("hidden")) return;
+  box.classList.remove("hidden");
+  $("passErr").textContent = "";
+  $("passInput").focus();
+}
+function hidePassBox() {
+  $("passBox").classList.add("hidden");
+  $("passInput").value = "";
+  $("passErr").textContent = "";
+}
+
+// ICE 断线自愈：disconnected/failed → 宽限 3 秒 → 请求重新通告 → host 发全新 offer 完整重建
+function scheduleIceReconnect() {
+  if (role === "host" || !pc || iceReconnectTimer) return;
+  setStatus("网络波动，正在尝试重连…");
+  iceReconnectTimer = setTimeout(() => {
+    iceReconnectTimer = null;
+    if (closing || role !== "guest" || !pc) return;
+    if (pc.connectionState === "connected") return;
+    if (rejoinAttempts >= 3) {
+      showError("多次重连失败。请检查网络后刷新页面重试。");
+      return;
+    }
+    rejoinAttempts++;
+    send({ type: "rejoin" });
+  }, 3000);
+}
+
 // 共享端暂时离开（大概率是刷新页面）：保连接等待，其回来会收到 host-ready + 新 offer
 function handleHostLeft() {
   clearTimeout(reconnectTimer);
@@ -514,6 +596,8 @@ function newPeerConnection() {
     const s = c.connectionState;
     if (s === "connected") {
       clearTimeout(reconnectTimer);
+      if (iceReconnectTimer) { clearTimeout(iceReconnectTimer); iceReconnectTimer = null; }
+      rejoinAttempts = 0;
       guestRejoinRetries = 0;
       setStatus("P2P 已连接", "ok");
       $("placeholder").classList.add("hidden");
@@ -524,21 +608,19 @@ function newPeerConnection() {
     } else if (s === "connecting") {
       setStatus("正在打洞 / 协商…");
     } else if (s === "failed") {
-      if (waitingForHost) {
-        // 共享端正在刷新中，别拿"打洞失败"吓用户
-        setStatus("等待共享端回来…", "bad");
-        return;
-      }
-      setStatus("P2P 连接失败", "bad");
       $("netBadge").classList.remove("ok");
       $("netBadge").classList.add("bad");
-      $("netBadge").textContent = "打洞失败";
-      showError(
-        "P2P 连接失败或已中断。可能原因：双方处于无法打洞的网络（双 CGNAT / 对称 NAT）、" +
-        "本机代理的 TUN 模式接管了 UDP、或对方已关闭页面。" +
-        "可尝试：关闭代理 TUN/系统代理、换到手机热点后重试。"
-      );
-    } else if (s === "disconnected" || s === "closed") {
+      $("netBadge").textContent = "连接中断";
+      if (waitingForHost) {
+        setStatus("等待共享端回来…", "bad");
+      } else {
+        setStatus("连接中断，正在尝试重连…", "bad");
+      }
+      scheduleIceReconnect(); // 超过重连次数会在此处报错并给出排查建议
+    } else if (s === "disconnected") {
+      // ICE 短暂中断很常见；宽限后自愈
+      scheduleIceReconnect();
+    } else if (s === "closed") {
       if (!closing) setStatus("连接中断", "bad");
     }
   };
@@ -604,6 +686,7 @@ async function startShare(codeOverride) {
   room = codeOverride || genCode(); // 刷新恢复时保持原房间码
   sessionStorage.setItem("sc_host_room", room); // 标记本标签页是共享端（刷新恢复用）
   sessionStorage.setItem("sc_host_demo", $("demoMode").checked ? "1" : "0");
+  sessionStorage.setItem("sc_host_pass", $("roomPass").value.trim()); // 恢复时自动重设口令
   role = "host";
   $("shareBtn").disabled = true;
   const link = `${location.origin}/?room=${room}`;
@@ -804,6 +887,16 @@ $("unmuteBtn").addEventListener("click", () => {
   $("unmuteOverlay").classList.add("hidden");
   video.play().catch(() => {});
 });
+
+// 房间口令框（观看端）
+function submitRoomPass() {
+  const pass = $("passInput").value.trim();
+  if (!pass) { $("passInput").focus(); return; }
+  $("passErr").textContent = "";
+  send({ type: "join-pass", pass });
+}
+$("passBtn").addEventListener("click", submitRoomPass);
+$("passInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitRoomPass(); });
 
 // 画质：落地页选择（开共享前）与共享中即时切换，两处下拉联动
 $("qualitySel").addEventListener("change", (e) => {
