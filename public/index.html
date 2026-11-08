@@ -205,6 +205,7 @@
         <option value="balanced">均衡</option>
         <option value="smooth">流畅 · 弱网优先</option>
       </select>
+      <button id="switchBtn" class="hidden" title="重新选择共享的屏幕/窗口，观看端无感切换">切换源</button>
       <button id="stopBtn" class="danger hidden">停止共享</button>
       <button id="leaveBtn" class="danger hidden">离开</button>
     </div>
@@ -327,6 +328,7 @@ function backToLanding() {
   $("stage").classList.add("hidden");
   $("landing").classList.add("hidden");
   $("qualityLive").classList.add("hidden");
+  $("switchBtn").classList.add("hidden");
   if (fromAdmin) {
     // 管理员隐身观看结束 → 回到管理面板
     $("adminPanel").classList.remove("hidden");
@@ -551,6 +553,68 @@ function destroyPeer(id) {
   if (role === "host" && !p.admin) setStatus(`观看端已离开（当前 ${countHumanPeers()} 人）`);
 }
 
+// ---------- 共享源切换 ----------
+
+// 用新流原地替换正在共享的内容：对所有观看端连接 replaceTrack，
+// 无需重新协商，观看端无感。音频仅在"原会话与新流都有音轨"时替换——
+// 增删音轨需要重新协商，超出此操作范围（提示用户停止后重新共享）。
+async function applyNewStream(newStream) {
+  const oldStream = localStream;
+  const oldVideo = oldStream?.getVideoTracks()[0];
+  const oldAudio = oldStream?.getAudioTracks()[0];
+  const newVideo = newStream.getVideoTracks()[0];
+  const newAudio = newStream.getAudioTracks()[0];
+
+  if (newVideo) {
+    newVideo.contentHint = (QUALITY_PRESETS[currentQuality] || QUALITY_PRESETS.hd).contentHint;
+    newVideo.addEventListener("ended", stopShare); // 用户点浏览器"停止共享"条
+  }
+  for (const [, p] of peers) {
+    const sender = p.pc.getSenders().find((s) => s.track && s.track.kind === "video");
+    if (sender && newVideo) {
+      try { await sender.replaceTrack(newVideo); } catch {}
+    }
+    if (oldAudio && newAudio) {
+      const aSender = p.pc.getSenders().find((s) => s.track && s.track.kind === "audio");
+      if (aSender) { try { await aSender.replaceTrack(newAudio); } catch {} }
+    }
+  }
+
+  localStream = newStream;
+  if (role === "host") video.srcObject = newStream;
+
+  // 回收旧资源：先摘 ended 监听再 stop，避免误触 stopShare；演示模式的 Worker 一并回收
+  if (oldVideo) {
+    oldVideo.removeEventListener("ended", stopShare);
+    try { oldVideo.stop(); } catch {}
+  }
+  if (oldAudio && newAudio) { try { oldAudio.stop(); } catch {} }
+  if (demoWorker) { demoWorker.terminate(); demoWorker = null; }
+  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+
+  await applyQualityPreset(currentQuality);
+}
+
+async function switchSource() {
+  if (role !== "host" || !localStream) return;
+  const btn = $("switchBtn");
+  btn.disabled = true;
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30, max: 60 } },
+      audio: $("withAudio").checked ? { echoCancellation: false, noiseSuppression: false } : false,
+    });
+    await applyNewStream(s);
+    setStatus(`共享源已切换（${countHumanPeers()} 人观看中）`, "ok");
+  } catch (err) {
+    if (err && err.name !== "NotAllowedError") {
+      setStatus("切换失败：" + err.message, "bad"); // 用户取消选择则保持原源，不打扰
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 // ---------- 观看端 ----------
 
 // 房间口令框
@@ -727,6 +791,7 @@ async function startShare(codeOverride) {
   showStage();
   video.srcObject = localStream; // 本地预览
   $("stopBtn").classList.remove("hidden");
+  $("switchBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
   $("qualityLive").value = currentQuality;
   updateViewerCount();
@@ -919,6 +984,7 @@ $("qualityLive").addEventListener("change", (e) => {
   $("qualitySel").value = currentQuality;
   applyQualityPreset(currentQuality);
 });
+$("switchBtn").addEventListener("click", switchSource);
 
 // ---------- 管理员面板 ----------
 
