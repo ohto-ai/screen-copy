@@ -110,6 +110,11 @@
     font-family: Consolas, monospace; letter-spacing: 2px;
   }
   #passErr { color: var(--bad); font-size: 12px; min-height: 18px; }
+  @keyframes recpulse { 50% { filter: brightness(1.3); } }
+  button.recording {
+    background: var(--bad) !important; border-color: var(--bad) !important;
+    color: #fff !important; animation: recpulse 1.2s infinite;
+  }
   #topRight {
     position: absolute; right: 12px; top: 12px; display: flex; gap: 8px;
   }
@@ -206,6 +211,9 @@
         <option value="smooth">流畅 · 弱网优先</option>
       </select>
       <button id="switchBtn" class="hidden" title="重新选择共享的屏幕/窗口，观看端无感切换">切换源</button>
+      <button id="fsBtn" class="hidden" title="全屏显示画面（Esc 退出）">⛶ 全屏</button>
+      <button id="pipBtn" class="hidden" title="悬浮小窗（画中画）">🖼 画中画</button>
+      <button id="recordBtn" class="hidden" title="录制收到的画面为 webm 文件">⏺ 录制</button>
       <button id="stopBtn" class="danger hidden">停止共享</button>
       <button id="leaveBtn" class="danger hidden">离开</button>
     </div>
@@ -281,6 +289,10 @@ let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
 let adminToken = null;       // 管理员令牌（登录后获得）
 let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
 let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
+let mediaRecorder = null;    // 观看端录制
+let recordChunks = [];
+let recordTimer = null;
+let recordSeconds = 0;
 
 const MAX_VIEWERS = 8;   // 普通观看端上限（与 Worker 端保持一致）
 const peers = new Map(); // 共享端：viewerId → { pc, admin }
@@ -329,6 +341,11 @@ function backToLanding() {
   $("landing").classList.add("hidden");
   $("qualityLive").classList.add("hidden");
   $("switchBtn").classList.add("hidden");
+  $("fsBtn").classList.add("hidden");
+  $("pipBtn").classList.add("hidden");
+  $("recordBtn").classList.add("hidden");
+  $("recordBtn").classList.remove("recording");
+  $("recordBtn").textContent = "⏺ 录制";
   if (fromAdmin) {
     // 管理员隐身观看结束 → 回到管理面板
     $("adminPanel").classList.remove("hidden");
@@ -358,6 +375,7 @@ function cleanup() {
     localStream = null;
   }
   if (ws) { try { ws.close(); } catch {} ws = null; }
+  if (mediaRecorder) stopRecording(); // 会话结束自动保存未停止的录制
   video.srcObject = null;
   video.muted = true;
   $("unmuteOverlay").classList.add("hidden");
@@ -648,6 +666,90 @@ function scheduleIceReconnect() {
   }, 3000);
 }
 
+// ---------- 观看端：全屏 / 画中画 / 录制 ----------
+
+function showViewerButtons() {
+  $("fsBtn").classList.remove("hidden");
+  if (document.pictureInPictureEnabled) $("pipBtn").classList.remove("hidden");
+  $("recordBtn").classList.remove("hidden");
+}
+
+$("fsBtn").addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (video.requestFullscreen) {
+      await video.requestFullscreen();
+    } else if (video.webkitEnterFullscreen) {
+      video.webkitEnterFullscreen(); // iOS Safari
+    }
+  } catch {}
+});
+$("pipBtn").addEventListener("click", async () => {
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+    } else if (document.pictureInPictureEnabled && video.readyState >= 1) {
+      await video.requestPictureInPicture();
+    }
+  } catch {}
+});
+
+// 录制：MediaRecorder 收到的流（含音频），停止后自动下载 webm。
+// 共享端刷新换流时自动分段：旧段保存、新段无缝续录。
+function startRecording() {
+  const stream = video.srcObject;
+  if (!stream || mediaRecorder) return;
+  const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+    .find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+  if (!mime) {
+    setStatus("当前浏览器不支持录制", "bad");
+    return;
+  }
+  try {
+    mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5_000_000 });
+  } catch {
+    setStatus("录制启动失败", "bad");
+    return;
+  }
+  recordChunks = [];
+  recordSeconds = 0;
+  mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size) recordChunks.push(e.data); };
+  mediaRecorder.onstop = saveRecording;
+  mediaRecorder.start(1000);
+  $("recordBtn").classList.add("recording");
+  const tick = () => {
+    recordSeconds++;
+    const m = String(Math.floor(recordSeconds / 60)).padStart(2, "0");
+    const s = String(recordSeconds % 60).padStart(2, "0");
+    $("recordBtn").textContent = `⏹ ${m}:${s}`;
+  };
+  tick();
+  recordTimer = setInterval(tick, 1000);
+}
+
+function stopRecording() {
+  if (!mediaRecorder) return;
+  try { mediaRecorder.stop(); } catch {} // onstop 异步保存
+  if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+  mediaRecorder = null;
+  $("recordBtn").classList.remove("recording");
+  $("recordBtn").textContent = "⏺ 录制";
+}
+
+function saveRecording() {
+  if (!recordChunks.length) return;
+  const blob = new Blob(recordChunks, { type: "video/webm" });
+  recordChunks = [];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `screencopy-${room || "session"}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.webm`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+$("recordBtn").addEventListener("click", () => (mediaRecorder ? stopRecording() : startRecording()));
+
 // 共享端暂时离开（大概率是刷新页面）：保连接等待，其回来会收到 host-ready + 新 offer
 function handleHostLeft() {
   clearTimeout(reconnectTimer);
@@ -733,6 +835,11 @@ async function onRemoteSdp(msg) {
         video.srcObject = e.streams[0];
         video.play().catch(() => {}); // 静音起播，不会被自动播放策略拦截
         maybeShowUnmute(e.streams[0]);
+        if (mediaRecorder) {
+          // 共享端刷新换流：旧段保存，新流无缝续录
+          stopRecording();
+          setTimeout(() => { if (role === "guest" && !closing) startRecording(); }, 300);
+        }
       };
       await pc.setRemoteDescription(msg.sdp);
       await pc.setLocalDescription(await pc.createAnswer());
@@ -793,6 +900,8 @@ async function startShare(codeOverride) {
   $("stopBtn").classList.remove("hidden");
   $("switchBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
+  $("fsBtn").classList.remove("hidden");
+  if (document.pictureInPictureEnabled) $("pipBtn").classList.remove("hidden");
   $("qualityLive").value = currentQuality;
   updateViewerCount();
   await applyQualityPreset(currentQuality); // 采集轨道的 contentHint
@@ -879,6 +988,7 @@ async function startWatch(code, opts = {}) {
   // 注意：video 保持静音（HTML muted 属性）。未静音的自动播放会被 Chrome 拦截，
   // 表现为"已连接但黑屏"。有音频时由"开启声音"按钮解除静音。
   $("leaveBtn").classList.remove("hidden");
+  showViewerButtons();
   history.replaceState(null, "", "/?room=" + room);
   setStatus("正在进入房间…");
   wsConnect(() => {});
