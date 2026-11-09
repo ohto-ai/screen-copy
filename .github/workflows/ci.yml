@@ -20,3 +20,5 @@ jobs:
         run: node scripts/gen-icons.mjs
       - name: Worker 干跑构建（校验 Worker 脚本与静态资产配置）
         run: npx wrangler deploy --dry-run --outdir=dist
+      - name: 信令仿真测试（RoomDO / DirectoryDO / 入口路由）
+        run: npm test

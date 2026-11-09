@@ -8,11 +8,11 @@
 
 **在线体验：<https://live.ohtoai.top>** · 免安装，浏览器打开即用
 
-| 落地页 | 共享端 | 观看端 |
-|---|---|---|
-| ![落地页](docs/screenshots/landing.png) | ![共享端](docs/screenshots/host.png) | ![观看端](docs/screenshots/viewer.png) |
+| 落地页 | 共享端 | 观看端 | 管理台 |
+|---|---|---|---|
+| ![落地页](docs/screenshots/landing.png) | ![共享端](docs/screenshots/host.png) | ![观看端](docs/screenshots/viewer.png) | ![管理台](docs/screenshots/admin.png) |
 
-> 截图拍摄于上一版界面；深色专业风格重设计后，新截图待更新。
+> 截图抓拍自一次本地实测：共享端共享的是 VS Code 真实窗口（非演示模式），观看端与管理台为同一会话的实时画面，连接详情里的指标都是当时采集到的真实数值。
 
 右下角常驻「连接详情」面板：ICE 候选路径/协议（`内网/本机 ↔ 公网打洞`）、RTT、丢包、抖动、码率、分辨率/帧率与协商到的音视频编解码器，方便确认媒体确实走的是 P2P 直连（窄屏默认折叠）。
 
@@ -29,6 +29,7 @@
 
 ```bash
 npm install
+npm test            # 信令仿真测试（RoomDO / DirectoryDO / 入口路由，无需真实 Workers 运行时）
 npm run dev          # http://localhost:8787
 ```
 
@@ -57,9 +58,10 @@ screen_copy/
 ├─ public/sw.js                # Service Worker（离线外壳，API 不缓存）
 ├─ public/icon.svg             # 矢量图标
 ├─ scripts/gen-icons.mjs       # 生成 PWA PNG 图标（Worker 在缺失时可运行时兜底）
+├─ tests/signaling.test.mjs    # 信令仿真测试（node --test，桩掉 Workers 运行时直接驱动 DO）
 ├─ wrangler.toml               # Cloudflare Workers 配置（DO 绑定 / assets / 自定义域名）
 └─ .github/workflows/
-   ├─ ci.yml                   # push/PR 时干跑构建校验
+   ├─ ci.yml                   # push/PR 时干跑构建 + 信令仿真测试
    └─ deploy.yml               # push 到 main 时自动部署（需配置 secrets）
 ```
 
