@@ -273,29 +273,48 @@
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
-let iceConfig = {
-  iceServers: [
-    { urls: ["stun:stun.cloudflare.com:3478"] },
-    { urls: ["stun:stun.l.google.com:19302"] },
-  ],
-  iceCandidatePoolSize: 2,
-};
-let iceConfigLoaded = false;
+const STUN_ICE_SERVERS = [
+  { urls: ["stun:stun.cloudflare.com:3478"] },
+  { urls: ["stun:stun.l.google.com:19302"] },
+];
+let iceConfig = { iceServers: [...STUN_ICE_SERVERS], iceCandidatePoolSize: 2 };
+let iceConfigPromise = null;
+let iceServersAt = 0;
+let turnDisabled = false; // Worker 未配置 TURN / 上游失败：本页不再反复请求
+const TURN_REFRESH_MS = 5.5 * 60 * 60 * 1000; // 凭证 6 小时有效，提前半小时换新
 
-// TURN 兜底：打洞失败的会话经 Cloudflare Calls TURN 中继（未配置则保持纯 STUN）。
-// 临时凭证由 Worker /turn-creds 签发，能直连的会话仍然 P2P，不受影响。
-async function loadTurnCreds() {
-  if (iceConfigLoaded) return;
-  iceConfigLoaded = true;
-  try {
-    const r = await fetch("/turn-creds", { cache: "no-store" });
-    const d = await r.json();
-    if (d.enabled && Array.isArray(d.iceServers)) {
-      iceConfig.iceServers.push(...d.iceServers);
-    }
-  } catch {
-    // 获取失败时退回纯 STUN，不阻塞连接
+// TURN 兜底：打洞失败的会话经 Cloudflare Realtime TURN 中继（未配置则保持纯 STUN）。
+// Worker 只给"活跃房间"签发临时凭证，并按 IP 限流、给凭证打房间标识，防止额度被刷。
+// 成功结果缓存；房间尚未注册/限流等临时失败允许下次重试。
+function loadTurnCreds() {
+  if (turnDisabled) return Promise.resolve();
+  // 距上次签发不足 5.5 小时直接复用；长会话接近 TTL 时为新连接重新签发
+  if (iceConfigPromise && (!iceServersAt || Date.now() - iceServersAt < TURN_REFRESH_MS)) {
+    return iceConfigPromise;
   }
+  iceConfigPromise = (async () => {
+    try {
+      const r = await fetch(`/turn-creds?room=${encodeURIComponent(room || "")}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000), // TURN 是可选兜底，不能拖慢协商
+      });
+      const d = await r.json();
+      if (d.enabled && Array.isArray(d.iceServers)) {
+        iceConfig.iceServers = [...STUN_ICE_SERVERS, ...d.iceServers];
+        iceServersAt = Date.now();
+        return;
+      }
+      if (!d.reason) {
+        // 未配置/上游失败：回退纯 STUN，本页不再重试
+        turnDisabled = true;
+        iceConfig.iceServers = [...STUN_ICE_SERVERS];
+        return;
+      }
+    } catch {}
+    iceConfigPromise = null; // 临时失败：下次调用重试
+  })();
+  iceServersAt = 0; // 标记为进行中：并发的调用复用同一个 Promise
+  return iceConfigPromise;
 }
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉 I/L/O/0/1 等易混字符
 
@@ -599,7 +618,7 @@ function setQualityMode(mode) {
   if (qualityMode === "auto" && role === "host") updateAutoBadge(false);
 }
 
-// 管理员房间列表封面：把共享端本地预览缩成 320×180 JPEG，每 20 秒上传一张。
+// 管理员房间列表封面：把共享端本地预览缩成 320×180 JPEG，每 60 秒上传一张。
 // 只上传「有效帧」：过暗/纯色（黑屏、切源瞬间）直接跳过。封面仅管理员列表可见，
 // 不转发给观看端；房间失效后由目录自动清理。
 async function captureCover() {
@@ -676,6 +695,7 @@ function handleSignal(msg) {
         const savedPass = sessionStorage.getItem("sc_host_pass");
         send({ type: "room-pass", pass: savedPass || null });
         setStatus("等待观看端加入… 把链接发给对方");
+        loadTurnCreds(); // 房间已注册：后台预取 TURN 凭证，首个观看端连入时不用等
       } else {
         setStatus("已连接信令服务器…");
         if (msg.needPass) showPassBox();
@@ -693,6 +713,7 @@ function handleSignal(msg) {
       waitingForHost = false;
       hidePassBox();
       setStatus("共享端在线，等待画面…");
+      loadTurnCreds(); // 口令已通过：后台预取 TURN 凭证
       break;
     case "host-offline": // guest：房间存在但共享端不在线
       setStatus("共享端当前不在线，等待其开始共享…");
@@ -766,6 +787,7 @@ async function createViewerPc(id, admin) {
     try { peers.get(id).pc.close(); } catch {}
     peers.delete(id);
   }
+  await loadTurnCreds(); // 首条连接时取 TURN 凭证；失败则纯 STUN 继续
   let c;
   try {
     c = new RTCPeerConnection(iceConfig);
@@ -1093,6 +1115,7 @@ async function onRemoteSdp(msg) {
       clearTimeout(reconnectTimer);
       waitingForHost = false;
       if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
+      await loadTurnCreds(); // 口令已通过、收到 offer 后才取 TURN 凭证
       try {
         pc = newPeerConnection();
       } catch {
@@ -1143,7 +1166,7 @@ async function startShare(codeOverride) {
   closing = false; // 同一标签页内停止后重新共享：清除上一次的挂断标记
   $("shareBtn").disabled = true;
   const link = `${location.origin}/?room=${room}`;
-  await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
+  // TURN 凭证在首个观看端连接时再取（此时房间已注册，Worker 会校验活跃房间）
 
   try {
     if ($("demoMode").checked) {
@@ -1168,11 +1191,11 @@ async function startShare(codeOverride) {
 
   showStage();
   video.srcObject = localStream; // 本地预览
-  // 管理员列表封面：先拍一张，之后每 20 秒更新（黑屏/纯色帧自动跳过）
+  // 管理员列表封面：先拍一张，之后每 60 秒更新（黑屏/纯色帧自动跳过）
   clearTimeout(coverFirstTimer);
   clearInterval(coverTimer);
   coverFirstTimer = setTimeout(captureCover, 3000);
-  coverTimer = setInterval(captureCover, 20000);
+  coverTimer = setInterval(captureCover, 60000);
   $("stopBtn").classList.remove("hidden");
   $("switchBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
@@ -1270,7 +1293,7 @@ async function startWatch(code, opts = {}) {
   adminToken = opts.adminToken || null;
   cameFromAdmin = !!opts.adminToken;
   guestRejoinRetries = 0;
-  await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
+  // 等收到 offer（口令已通过）后再取 TURN 凭证，避免未认证连接消耗额度
   showStage();
   // 注意：video 保持静音（HTML muted 属性）。未静音的自动播放会被 Chrome 拦截，
   // 表现为"已连接但黑屏"。有音频时由"开启声音"按钮解除静音。
@@ -1490,7 +1513,7 @@ async function refreshRooms() {
       const tr = document.createElement("tr");
       const mins = Math.max(1, Math.round((Date.now() - Number(row.seen)) / 60000));
       tr.innerHTML = `<td>${row.code}</td><td>${row.viewers}</td><td>${mins} 分钟前</td>`;
-      // 封面帧（共享端每 20 秒上传一次；没有则显示占位符）
+      // 封面帧（共享端每 60 秒上传一次；没有则显示占位符）
       const coverTd = document.createElement("td");
       const cover = typeof row.cover === "string" ? row.cover : "";
       if (COVER_DATA_RE.test(cover)) {

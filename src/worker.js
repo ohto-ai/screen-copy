@@ -138,6 +138,9 @@ export class RoomDO {
       if (!(await this.ctx.storage.get("created"))) {
         await this.ctx.storage.put("created", Date.now()); // 仅 host 首连创建：观看端据此区分「房间不存在」
       }
+      // 先确保目录已注册：/turn-creds 只给活跃房间签发凭证，而观看端收到
+      // viewer-joined 后会立刻取凭证，不能与注册写入产生竞态
+      await this.dir("register", { code: room }).catch(() => {});
       // 口令登记窗口：等 host 的 room-pass 到达后再通告观看端，杜绝"先连进来绕过口令"
       this.hostAwaitPass = true;
       setTimeout(() => {
@@ -149,7 +152,6 @@ export class RoomDO {
       }, 5000);
       // 已存续的观看端（ann 已标记或无口令）立即通告；其余等 processPendingViewers 处理
       await this.processPendingViewers(pair[1]);
-      this.dir("register", { code: room }).catch(() => {});
     } else if (hosts.length > 0) {
       if (this.hostAwaitPass && !isAdmin) {
         // 口令登记窗口内：普通观看端暂缓通告，room-pass 到达后统一处理
@@ -354,6 +356,7 @@ export class RoomDO {
     return stub.fetch(`https://directory.internal/${action}`, {
       method: "POST",
       body: JSON.stringify(body || {}),
+      signal: AbortSignal.timeout(3000), // 目录是辅助设施，不能阻塞房间信令
     });
   }
 }
@@ -395,6 +398,14 @@ export class DirectoryDO {
       // （否则随便改 URL 访问不存在的房间码也会被记录进管理员列表）
       sql.exec("UPDATE rooms SET seen = ?, viewers = ? WHERE code = ?", now, body.viewers ?? 0, body.code);
       return Response.json({ ok: true });
+    }
+    if (url.pathname === "/exists") {
+      // /turn-creds 校验：只给仍在活跃窗口内的房间签发 TURN 凭证
+      const row = sql.exec(
+        "SELECT 1 AS ok FROM rooms WHERE code = ? AND seen >= ?",
+        body.code, now - ROOM_FRESH_MS,
+      ).toArray()[0];
+      return Response.json({ exists: !!row });
     }
     if (url.pathname === "/cover") {
       // 管理员列表封面：受限格式/大小的位图 data URL，替代旧图并刷新房间活跃时间
@@ -703,6 +714,26 @@ async function getTurnUsage(env) {
 // 登录限流：每 isolate 每 IP 15 分钟最多 10 次（个人部署足够；如需更强可用 WAF 规则）
 const loginAttempts = new Map();
 
+// TURN 凭证限流：每 isolate 每 IP 15 分钟最多 20 次。
+// 配合"只给活跃房间签发"与 customIdentifier，显著抬高刷免费额度的成本。
+const turnCredAttempts = new Map();
+function turnCredsAllowed(ip) {
+  const now = Date.now();
+  if (turnCredAttempts.size > 5000) {
+    for (const [key, rec] of turnCredAttempts) {
+      if (rec.reset < now) turnCredAttempts.delete(key);
+    }
+  }
+  const rec = turnCredAttempts.get(ip) || { count: 0, reset: now + 15 * 60 * 1000 };
+  if (now > rec.reset) {
+    rec.count = 0;
+    rec.reset = now + 15 * 60 * 1000;
+  }
+  rec.count++;
+  turnCredAttempts.set(ip, rec);
+  return rec.count <= 20;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -793,36 +824,62 @@ export default {
       return new Response(res.body, { status: res.status, headers });
     }
 
-    // TURN 临时凭证
+    // TURN 临时凭证：只给活跃房间、每 IP 限流、凭证打房间标识（防免费额度被刷）
     if (url.pathname === "/turn-creds") {
       const keyId = env.TURN_KEY_ID;
       const apiToken = env.TURN_KEY_API_TOKEN;
-      if (!keyId || !apiToken) return Response.json({ enabled: false });
+      const noStore = { headers: { "cache-control": "no-store" } };
+      if (!keyId || !apiToken) return Response.json({ enabled: false }, noStore);
+
+      // 先限流再校验房间码：无效/探测请求同样消耗配额
+      if (!turnCredsAllowed(ip)) {
+        return Response.json(
+          { enabled: false, reason: "rate-limited" },
+          { status: 429, headers: { "cache-control": "no-store" } },
+        );
+      }
+      const room = url.searchParams.get("room") || "";
+      if (!/^[A-Za-z0-9_-]{4,32}$/.test(room)) {
+        return Response.json({ enabled: false, reason: "bad-room" }, noStore);
+      }
+      try {
+        const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName("global"));
+        const check = await dir.fetch("https://directory.internal/exists", {
+          method: "POST",
+          body: JSON.stringify({ code: room }),
+          signal: AbortSignal.timeout(3000),
+        });
+        const checkData = await check.json().catch(() => ({}));
+        if (!checkData.exists) {
+          return Response.json({ enabled: false, reason: "room-not-active" }, noStore);
+        }
+      } catch {
+        // 目录不可用时宁可不发凭证，退回纯 STUN
+        return Response.json({ enabled: false, reason: "directory-unavailable" }, noStore);
+      }
+
       try {
         const resp = await fetch(
           `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
           {
             method: "POST",
             headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
-            body: JSON.stringify({ ttl: 6 * 3600 }),
+            body: JSON.stringify({ ttl: 6 * 3600, customIdentifier: `room:${room}` }),
             signal: AbortSignal.timeout(8000),
           },
         );
         if (!resp.ok) {
           console.error(`TURN API ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-          return Response.json({ enabled: false });
+          return Response.json({ enabled: false }, noStore);
         }
         const data = await resp.json();
         if (!Array.isArray(data.iceServers) || data.iceServers.length === 0) {
-          return Response.json({ enabled: false });
+          return Response.json({ enabled: false }, noStore);
         }
-        return Response.json(
-          { enabled: true, iceServers: data.iceServers },
-          { headers: { "cache-control": "no-store" } },
-        );
+        return Response.json({ enabled: true, iceServers: data.iceServers }, noStore);
       } catch (e) {
         console.error("TURN creds error:", e.message);
-        return Response.json({ enabled: false });
+        return Response.json({ enabled: false }, noStore);
       }
     }
 

@@ -88,7 +88,7 @@ screen_copy/
 - **隐身加入**任意房间观看——不显示在共享端界面、不计入观看人数与上限
 - 查看本月 TURN 中继用量与 1TB 免费额度剩余（需配置 `CF_ACCOUNT_ID` / `CF_ANALYTICS_TOKEN`，见下文）
 
-> 封面缩略图为 320×180 JPEG，由共享端每 20 秒截取一张有效帧（自动跳过黑屏/纯色），
+> 封面缩略图为 320×180 JPEG，由共享端每 60 秒截取一张有效帧（自动跳过黑屏/纯色），
 > 暂存于房间目录 DO，**仅供管理员列表展示，不转发给观看端**；房间失效后自动清理。
 
 启用方式：`npx wrangler secret put ADMIN_PASSWORD` 设置密码（未设置时 `/admin` 登录功能关闭）。
@@ -142,6 +142,10 @@ WebRTC（常见于公司安全软件、隐私扩展、Chrome/Edge 企业策略�
    在 `wrangler.toml` 的 `[vars]` 加上 `CF_ACCOUNT_ID = "你的账号ID"`，再执行
    `npx wrangler secret put CF_ANALYTICS_TOKEN`（API 令牌需 **Account Analytics: Read** 权限）。
    Worker 通过 Cloudflare GraphQL Analytics 的 `callsTurnUsageAdaptiveGroups` 数据集按 TURN Key 汇总本月用量
+
+> `/turn-creds` 只给目录中仍活跃的房间签发凭证，并对每个 IP 限流（15 分钟 20 次）；
+> 凭证带 `customIdentifier: room:<房间码>`，可在 TURN Analytics 中按房间追踪。客户端在真正
+> 建立 PeerConnection 时才取凭证（观看端还要先通过房间口令），避免未认证连接消耗额度。
 
 原理：Worker 的 `/turn-creds` 调用 Cloudflare 官方 API 签发**临时凭证**（API Token 保存在
 Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.com`（anycast 就近接入）。
