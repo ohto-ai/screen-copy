@@ -4,7 +4,7 @@
  * 只做两件事：让应用可安装、并在断网时仍能打开界面外壳。
  * 信令（/ws）、TURN 凭证（/turn-creds）和管理 API（/admin/*）永不缓存。
  */
-const CACHE = "screencopy-v1";
+const CACHE = "screencopy-v2";
 const SHELL = [
   "/",
   "/index.html",

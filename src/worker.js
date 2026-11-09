@@ -18,6 +18,7 @@
  *    {type:"host-ready"} / {type:"host-left"}      共享端在线状态
  *  双向（DO 路由）：
  *    host → {type:"sdp"|"ice"|"bye", to: id 或省略(广播)}   转给指定/全部观看端
+ *    host → {type:"audio-state", on}                        系统音频开/关，广播给所有观看端
  *    guest → {type:"sdp"|"ice"|"bye"}                       DO 盖上 from:id 后转给 host
  *    host → {type:"cover", data}                            管理员列表封面帧，只存入目录，不转发
  *    {type:"ping"}                                          心跳（host），仅刷新目录活跃时间，不转发
@@ -296,7 +297,7 @@ export class RoomDO {
       return;
     }
 
-    if (!["sdp", "ice", "bye"].includes(msg.type)) return;
+    if (!["sdp", "ice", "bye", "audio-state"].includes(msg.type)) return;
 
     if (this.isHost(ws)) {
       const viewers = this.ctx.getWebSockets("guest");
