@@ -15,7 +15,7 @@
  *    {type:"viewer-left", id}                      观看端下线
  *  服务端 → guest：
  *    {type:"welcome", role:"guest", id, admin}     id 为本连接的 viewerId
- *    {type:"host-ready"} / {type:"host-left"}      共享端在线状态
+ *    {type:"host-ready"} / {type:"host-left"}      共享端在线状态（host-ready 带 resumed:true = 新 host 会话的恢复广播）
  *  双向（DO 路由）：
  *    host → {type:"sdp"|"ice"|"bye", to: id 或省略(广播)}   转给指定/全部观看端
  *    host → {type:"audio-state", on}                        系统音频开/关，广播给所有观看端
@@ -100,7 +100,9 @@ export class RoomDO {
       role = "guest";
     }
 
-    // host 重连：顶掉旧连接（页面刷新场景）
+    // host 重连：顶掉旧连接（页面刷新场景）。
+    // hadHostBefore 记录连接前是否已有 host：刷新顶替为 true，全新的 host 会话为 false。
+    const hadHostBefore = role === "host" && this.ctx.getWebSockets("host").length > 0;
     if (role === "host") {
       for (const old of this.ctx.getWebSockets("host")) {
         try { old.close(4002, "replaced"); } catch {}
@@ -152,7 +154,20 @@ export class RoomDO {
         }
       }, 5000);
       // 已存续的观看端（ann 已标记或无口令）立即通告；其余等 processPendingViewers 处理
+      const preAnnounced = await this.announcedIds();
       await this.processPendingViewers(pair[1]);
+      // 全新 host 会话（旧 host 已彻底离场，如"停止共享后重新开始"）：向此前已认证的
+      // 观看端广播恢复信号。这些观看端收到过 bye、pc 已关，不会再有 ICE 事件触发
+      // rejoin，只能靠这条 host-ready(resumed) 恢复。刷新顶替（hadHostBefore）不广播，
+      // 走观看端 ICE 自愈，避免重复 offer。只广播本次连接前已通告的，防止重复通告。
+      if (!hadHostBefore) {
+        for (const v of this.ctx.getWebSockets("guest")) {
+          const vid = this.idOf(v);
+          if (vid && preAnnounced.has(vid)) {
+            try { v.send(JSON.stringify({ type: "host-ready", resumed: true })); } catch {}
+          }
+        }
+      }
     } else if (hosts.length > 0) {
       if (this.hostAwaitPass && !isAdmin) {
         // 口令登记窗口内：普通观看端暂缓通告，room-pass 到达后统一处理
@@ -240,8 +255,13 @@ export class RoomDO {
     try { msg = JSON.parse(message); } catch { return; }
 
     if (msg.type === "ping") {
-      // host 心跳：仅刷新目录活跃时间
-      this.dir("touch", { code: await this.roomCode(), viewers: this.viewerCount() }).catch(() => {});
+      // host 心跳：用 register 而非 touch 自愈目录——旧 host 连接的 unregister 可能
+      // 晚于新 host 的 register 到达目录，把活跃房间条目删掉；touch 不创建条目，
+      // 房间会一直缺席目录（管理员列表 + TURN 签发都依赖它）。host 在线时补注册
+      // 无副作用。非 host 的 ping 仍只 touch，保持"观看端心跳不得凭空创建目录条目"。
+      const body = { code: await this.roomCode(), viewers: this.viewerCount() };
+      if (this.isHost(ws)) this.dir("register", body).catch(() => {});
+      else this.dir("touch", body).catch(() => {});
       return;
     }
 
@@ -268,8 +288,9 @@ export class RoomDO {
       const ok = !!hash && typeof msg.pass === "string" &&
         (await sha256Hex(msg.pass + "|" + (await this.roomCode()))) === hash;
       if (!ok) {
-        if (n >= 5) { try { ws.close(4005, "too many attempts"); } catch {} }
+        // 先发错误再断开：close 帧先出会让客户端只看到"连接断开"，收不到 bad-pass
         try { ws.send(JSON.stringify({ type: "error", reason: "bad-pass" })); } catch {}
+        if (n >= 5) { try { ws.close(4005, "too many attempts"); } catch {} }
         return;
       }
       this.passAttempts.delete(ws);
@@ -712,28 +733,31 @@ async function getTurnUsage(env) {
 
 // ---------- 入口路由 ----------
 
-// 登录限流：每 isolate 每 IP 15 分钟最多 10 次（个人部署足够；如需更强可用 WAF 规则）
-const loginAttempts = new Map();
-
-// TURN 凭证限流：每 isolate 每 IP 15 分钟最多 20 次。
-// 配合"只给活跃房间签发"与 customIdentifier，显著抬高刷免费额度的成本。
-const turnCredAttempts = new Map();
-function turnCredsAllowed(ip) {
+// 每 isolate 每 IP 简易限流（个人部署足够；如需更强可用 WAF 规则）。
+// 条目有清理上界：数量过多时先剔除已过窗口的记录，防止轮换 IP 撑爆内存。
+function rateLimit(map, ip, max, windowMs) {
   const now = Date.now();
-  if (turnCredAttempts.size > 5000) {
-    for (const [key, rec] of turnCredAttempts) {
-      if (rec.reset < now) turnCredAttempts.delete(key);
+  if (map.size > 5000) {
+    for (const [key, rec] of map) {
+      if (rec.reset < now) map.delete(key);
     }
   }
-  const rec = turnCredAttempts.get(ip) || { count: 0, reset: now + 15 * 60 * 1000 };
+  const rec = map.get(ip) || { count: 0, reset: now + windowMs };
   if (now > rec.reset) {
     rec.count = 0;
-    rec.reset = now + 15 * 60 * 1000;
+    rec.reset = now + windowMs;
   }
   rec.count++;
-  turnCredAttempts.set(ip, rec);
-  return rec.count <= 20;
+  map.set(ip, rec);
+  return rec.count <= max;
 }
+
+// 登录限流：每 IP 15 分钟最多 10 次
+const loginAttempts = new Map();
+
+// TURN 凭证限流：每 IP 15 分钟最多 20 次。
+// 配合"只给活跃房间签发"与 customIdentifier，显著抬高刷免费额度的成本。
+const turnCredAttempts = new Map();
 
 export default {
   async fetch(request, env) {
@@ -743,13 +767,9 @@ export default {
     // 管理员登录：口令 → 短时令牌
     if (url.pathname === "/admin/login" && request.method === "POST") {
       if (!env.ADMIN_PASSWORD) return Response.json({ enabled: false });
-      const key = ip;
-      const now = Date.now();
-      const rec = loginAttempts.get(key) || { count: 0, reset: now + 15 * 60 * 1000 };
-      if (now > rec.reset) { rec.count = 0; rec.reset = now + 15 * 60 * 1000; }
-      rec.count++;
-      loginAttempts.set(key, rec);
-      if (rec.count > 10) return Response.json({ error: "too-many-attempts" }, { status: 429 });
+      if (!rateLimit(loginAttempts, ip, 10, 15 * 60 * 1000)) {
+        return Response.json({ error: "too-many-attempts" }, { status: 429 });
+      }
 
       const { password } = await request.json().catch(() => ({}));
       const a = new TextEncoder().encode(String(password ?? ""));
@@ -833,7 +853,7 @@ export default {
       if (!keyId || !apiToken) return Response.json({ enabled: false }, noStore);
 
       // 先限流再校验房间码：无效/探测请求同样消耗配额
-      if (!turnCredsAllowed(ip)) {
+      if (!rateLimit(turnCredAttempts, ip, 20, 15 * 60 * 1000)) {
         return Response.json(
           { enabled: false, reason: "rate-limited" },
           { status: 429, headers: { "cache-control": "no-store" } },

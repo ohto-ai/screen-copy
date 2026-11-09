@@ -1413,6 +1413,7 @@ let reconnectTimer = null;   // 对端刷新竞态的宽限期定时器
 let guestRejoinRetries = 0;  // 观看端信令断线自动重连次数
 let demoWorker = null;       // 演示模式的绘制 Worker
 let waitingForHost = false;  // 观看端：共享端暂时离开（可能只是刷新）
+let hostStoppedFlag = false; // 观看端：已收到 bye（对方主动停止共享），其后随连接关闭而来的 host-left 忽略
 let hostPingTimer = null;    // 共享端心跳（刷新目录活跃时间）
 let iceReconnectTimer = null; // 观看端 ICE 断线自愈定时器
 let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
@@ -1564,6 +1565,7 @@ function cleanup() {
   lastStatus = null;
   lastNet = null;
   waitingForHost = false;
+  hostStoppedFlag = false;
   statsPrev = null;
   remoteAudioOn = false;
   remoteAudioStateKnown = false;
@@ -1985,11 +1987,15 @@ function handleSignal(msg) {
     case "host-ready": // guest：共享端在线（可能刚从刷新中恢复）
       clearTimeout(reconnectTimer);
       waitingForHost = false;
+      hostStoppedFlag = false;
       hidePassBox();
       setStatusKey("stage.hostReady");
       $("placeholder").classList.remove("hidden");
       setPlaceholderKey("stage.hostReady");
       loadTurnCreds(); // 口令已通过：后台预取 TURN 凭证
+      // host 新会话的恢复广播（resumed）：本端没有存活连接时（上次"对方已停止共享"
+      // 后 pc 已关，不会再有 ICE 事件）主动 rejoin，触发 host 发全新 offer 重建。
+      if (msg.resumed && (!pc || pc.connectionState === "closed")) send({ type: "rejoin" });
       break;
     case "host-offline": // guest：房间存在但共享端不在线
       setStatusKey("stage.hostOffline");
@@ -2372,6 +2378,7 @@ $("recordBtn").addEventListener("click", () => (mediaRecorder ? stopRecording() 
 
 // 共享端暂时离开（大概率是刷新页面）：保连接等待，其回来会收到 host-ready + 新 offer
 function handleHostLeft() {
+  if (hostStoppedFlag) return; // 对方已主动停止共享（bye），随后的 host-left 只是连接关闭余波
   clearTimeout(reconnectTimer);
   waitingForHost = true;
   remoteAudioOn = false;
@@ -2386,6 +2393,7 @@ function handleHostLeft() {
 
 function handleHostStopped() {
   clearTimeout(reconnectTimer);
+  hostStoppedFlag = true;
   setStatusKey("stage.hostStopped", null, "bad");
   if (pc) { try { pc.close(); } catch {} pc = null; }
   video.srcObject = null;
@@ -2488,6 +2496,7 @@ async function onRemoteSdp(msg) {
       // 观看端（含隐身管理员）：收到 offer 建立自己的连接
       clearTimeout(reconnectTimer);
       waitingForHost = false;
+      hostStoppedFlag = false; // 收到新 offer：host 已回来（覆盖停止共享后的状态）
       // 音频状态由主机在 offer 前后单独发送的 audio-state 消息维护，避免过期 offer 覆盖
       statsPrev = null;
       if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
@@ -2724,6 +2733,7 @@ async function startWatch(code, opts = {}) {
   adminToken = opts.adminToken || null;
   cameFromAdmin = !!opts.adminToken;
   guestRejoinRetries = 0;
+  hostStoppedFlag = false;
   remoteAudioOn = false;
   remoteAudioStateKnown = false;
   unmutedOnce = false;
