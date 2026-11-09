@@ -4,7 +4,7 @@
 [![Deploy](https://github.com/ohto-ai/screen-copy/actions/workflows/deploy.yml/badge.svg)](https://github.com/ohto-ai/screen-copy/actions/workflows/deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> 两台电脑（不限局域网）之间直连屏幕共享：**画面点对点传输，服务器不转发任何媒体数据**。
+> 两台电脑（不限局域网）之间直连屏幕共享：**画面点对点传输，服务器不转发任何媒体数据**（管理员房间列表的封面缩略图除外，见「管理员控制台」）。
 
 **在线体验：<https://live.ohtoai.top>** · 免安装，浏览器打开即用
 
@@ -12,7 +12,9 @@
 |---|---|---|
 | ![落地页](docs/screenshots/landing.png) | ![共享端](docs/screenshots/host.png) | ![观看端](docs/screenshots/viewer.png) |
 
-观看端右下角实时显示连接路径（`内网/本机 ↔ 公网打洞`）、码率、RTT 与分辨率/帧率，方便确认媒体确实走的是 P2P 直连。
+观看端右下角实时显示连接路径（`内网/本机 ↔ 公网打洞`）、码率、RTT、分辨率/帧率与协商到的编解码器，方便确认媒体确实走的是 P2P 直连。
+
+支持画质自动挡（按丢包/RTT 自适应）、AV1 编码优先、多观看端、录制、全屏/画中画，并可安装为 PWA 独立窗口应用。
 
 部署在 Cloudflare 上，只需一个 Worker：
 
@@ -35,7 +37,7 @@ npm run dev          # http://localhost:8787
 
 ```bash
 npx wrangler login   # 浏览器授权一次
-npm run deploy       # 部署为 Worker
+npm run deploy       # 部署为 Worker（predeploy 会先生成 PWA 图标）
 ```
 
 当前已部署并绑定自定义域名：**https://live.ohtoai.top**（配置见 `wrangler.toml` 的 `routes`，
@@ -47,8 +49,12 @@ npm run deploy       # 部署为 Worker
 
 ```
 screen_copy/
-├─ src/worker.js               # Worker：静态托管 + RoomDO 房间信令
-├─ public/index.html           # 共享端 / 观看端单页应用（含演示模式）
+├─ src/worker.js               # Worker：静态托管 + RoomDO 信令 + TURN 凭证/用量
+├─ public/index.html           # 单页应用（共享端 / 观看端 / 管理面板）
+├─ public/manifest.webmanifest # PWA 清单（可安装为独立窗口应用）
+├─ public/sw.js                # Service Worker（离线外壳，API 不缓存）
+├─ public/icon.svg             # 矢量图标
+├─ scripts/gen-icons.mjs       # 生成 PWA PNG 图标（Worker 在缺失时可运行时兜底）
 ├─ wrangler.toml               # Cloudflare Workers 配置（DO 绑定 / assets / 自定义域名）
 └─ .github/workflows/
    ├─ ci.yml                   # push/PR 时干跑构建校验
@@ -72,20 +78,27 @@ screen_copy/
 1. **共享端**：打开网站 → 开始共享 → 选择屏幕 → 复制观看链接发给对方
 2. **观看端**：点开链接即看（或手动输入房间码）；支持**多人同时观看**（上限 8 人，每人独立连接，互不影响）
 3. 共享端标签页意外刷新后，页面会出现**「恢复共享」**按钮——同房间码继续，观看端自动重连
+4. **安装为应用**：Chrome/Edge 地址栏右侧（或页面右上角「安装应用」）可安装为独立窗口应用；iOS Safari 用「添加到主屏幕」。安装后离线也能打开界面外壳
 
 ### 管理员控制台（可选）
 
 打开 **`/admin`**（如 `https://live.ohtoai.top/admin`），用管理员密码登录后可以：
 
-- 查看当前所有活跃房间（房间码、观看人数、活跃时间）
+- 查看当前所有活跃房间（房间码、观看人数、活跃时间、**画面封面缩略图**）
 - **隐身加入**任意房间观看——不显示在共享端界面、不计入观看人数与上限
+- 查看本月 TURN 中继用量与 1TB 免费额度剩余（需配置 `CF_ACCOUNT_ID` / `CF_ANALYTICS_TOKEN`，见下文）
+
+> 封面缩略图为 320×180 JPEG，由共享端每 20 秒截取一张有效帧（自动跳过黑屏/纯色），
+> 暂存于房间目录 DO，**仅供管理员列表展示，不转发给观看端**；房间失效后自动清理。
 
 启用方式：`npx wrangler secret put ADMIN_PASSWORD` 设置密码（未设置时 `/admin` 登录功能关闭）。
 登录令牌 1 小时有效，仅存于页面内存。
 
-**画质调节**：共享端可选「高清 / 均衡 / 流畅」，共享过程中也能即时切换。
-- 高清（默认）：提高码率上限至 6 Mbps + 保分辨率降帧率（`degradationPreference: maintain-framerate`）+ `contentHint: detail`，文字最锐利
+**画质调节**：共享端可选「自动 / 高清 / 均衡 / 流畅」，共享过程中也能即时切换。
+- **自动（默认）**：共享端每 2 秒采样所有观看端的丢包率与 RTT（取最差者），连续变差自动逐级降档；稳定约 16 秒后逐级回升。带滞回与冷却，避免档位抖动。状态栏会显示当前自动档位与实时指标
+- 高清：提高码率上限至 6 Mbps + 保分辨率降帧率（`degradationPreference: maintain-framerate`）+ `contentHint: detail`，文字最锐利
 - 流畅：降低码率，弱网下更稳定
+- 单独选某一档即退出自动挡（选择会记在本机 localStorage）
 - 注意：画质档位影响的是编码策略；共享端真实采集不受后台标签限流影响，可放心把窗口切到后台。
 
 ## 连接失败排查
@@ -96,7 +109,7 @@ screen_copy/
 |---|---|
 | 内网/本机 ↔ 内网/本机 | 同一局域网，host 候选直连 |
 | 公网打洞 ↔ 公网打洞 | 跨网打洞成功（srflx 候选），最常见路径 |
-| 公网打洞 ↔ 中继 | 经 TURN 中继（本项目未配置 TURN，不会出现） |
+| 公网打洞 ↔ 中继 | 打洞失败，经 TURN 中继（需配置 TURN，见下文） |
 
 打洞失败（`P2P 连接失败`）最常见原因：
 
@@ -105,6 +118,11 @@ screen_copy/
 2. **本机代理的 TUN 模式接管了 UDP**——表现为 ICE 一直卡在 checking 后失败，
    关闭 TUN 模式或把 UDP 设为直连。
 3. 公共 STUN 不可达——可在 `public/index.html` 的 `iceConfig` 里更换 STUN 服务器。
+
+如果控制台/页面提示 **`RTCPeerConnection is not a constructor`**：说明当前浏览器环境禁用了
+WebRTC（常见于公司安全软件、隐私扩展、Chrome/Edge 企业策略或 IE 兼容模式），不是网络问题。
+用最新版 Chrome/Edge 直接打开 HTTPS 地址，并用无痕窗口/禁用扩展交叉验证；企业电脑可在
+`chrome://policy` 搜索 WebRTC 策略。页面启动时会自动探测，不可用时直接给出提示。
 
 ## TURN 中继兜底（可选，推荐开启）
 
@@ -120,6 +138,10 @@ screen_copy/
    ```
 3. 本地运行 `npx wrangler secret put TURN_KEY_API_TOKEN`，粘贴 API Token
 4. `git push`（自动部署）——观看端统计中出现"中继"字样即表示该会话走了兜底
+5. **用量监控（可选）**：管理员面板显示本月 TURN 出站/入站流量与免费额度进度条。
+   在 `wrangler.toml` 的 `[vars]` 加上 `CF_ACCOUNT_ID = "你的账号ID"`，再执行
+   `npx wrangler secret put CF_ANALYTICS_TOKEN`（API 令牌需 **Account Analytics: Read** 权限）。
+   Worker 通过 Cloudflare GraphQL Analytics 的 `callsTurnUsageAdaptiveGroups` 数据集按 TURN Key 汇总本月用量
 
 原理：Worker 的 `/turn-creds` 调用 Cloudflare 官方 API 签发**临时凭证**（API Token 保存在
 Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.com`（anycast 就近接入）。
@@ -129,6 +151,14 @@ Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.c
 
 - 非 trickle ICE：ICE 候选收集完成后一次性交换 SDP，信令只需一来一回，抗弱网。
   3 秒兜底：收集未完成时也会发送已收集到的部分候选。
+- **AV1 编码优先**：协商前通过 `RTCRtpSender.getCapabilities()` 重排编解码器，
+  把 AV1 排到最前，其余编码器保持浏览器默认顺序。RTX/RED 等伴随条目跟随主编码器
+  整体移动，不破坏 apt 关联；不支持 AV1 的浏览器行为不变。统计徽标会显示实际协商到的编码器。
+- **自动画质**：共享端读取 `remote-inbound-rtp` 的 `packetsLost`/`roundTripTime`
+  与 `outbound-rtp.qualityLimitationReason`，对多观看端取最差值，经指数平滑与滞回后
+  调整发送端 `maxBitrate` / `degradationPreference`，无需重新协商。
+- **PWA**：manifest + Service Worker（导航网络优先、静态资源缓存优先），
+  安装后以独立窗口运行；`/ws`、`/turn-creds`、`/admin/*` 永不进入缓存。
 - 演示模式：`canvas.captureStream()` 代替 `getDisplayMedia`，用于无屏幕采集环境下验证全链路。
 - 关键实现细节：发送 SDP 必须在发送那一刻读取 `pc.localDescription`
   （候选是收集过程中逐个填入的，提前捕获的快照里没有候选——详见 `public/index.html` 中的注释）。

@@ -16,5 +16,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 生成 PWA 图标
+        run: node scripts/gen-icons.mjs
       - name: Worker 干跑构建（校验 Worker 脚本与静态资产配置）
         run: npx wrangler deploy --dry-run --outdir=dist

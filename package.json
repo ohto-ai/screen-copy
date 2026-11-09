@@ -21,6 +21,8 @@
   },
   "scripts": {
     "dev": "wrangler dev",
+    "icons": "node scripts/gen-icons.mjs",
+    "predeploy": "node scripts/gen-icons.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

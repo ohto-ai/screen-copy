@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ScreenCopy · P2P 屏幕共享</title>
+<meta name="theme-color" content="#0f1115">
+<meta name="description" content="两台电脑之间的 P2P 屏幕共享，画面不经过服务器。">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="ScreenCopy">
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --border: #262b36;
@@ -67,7 +76,7 @@
   }
 
   #adminPanel { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: 24px; }
-  #adminPanel .card { width: 480px; }
+  #adminPanel .card { width: 640px; max-width: calc(100vw - 48px); }
   #adminLogin input[type="password"] {
     background: #0c0e12; border: 1px solid var(--border); border-radius: 8px;
     color: var(--text); padding: 10px 12px; font-size: 15px; text-align: center;
@@ -77,6 +86,13 @@
   #roomTable { width: 100%; font-size: 13px; border-collapse: collapse; }
   #roomTable th, #roomTable td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; color: var(--dim); }
   #roomTable td:first-child { font-family: Consolas, monospace; color: var(--text); letter-spacing: 1px; }
+  #roomTable td .roomCover {
+    display: block; width: 96px; height: 54px; object-fit: cover;
+    border-radius: 6px; border: 1px solid var(--border); background: #0c0e12;
+  }
+  #compatNotice { width: 100%; max-width: 760px; border-color: var(--bad); }
+  #compatNotice h2 { color: var(--bad); }
+  #compatNotice code { background: #0c0e12; padding: 1px 5px; border-radius: 4px; }
 
   /* 播放区 */
   #stage { flex: 1; position: relative; background: #000; min-width: 0; }
@@ -122,6 +138,15 @@
     position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px;
     align-items: center; justify-content: center; background: rgba(0,0,0,.75); color: var(--bad);
   }
+  #installBtn { margin-left: 8px; font-size: 13px; padding: 6px 12px; white-space: nowrap; }
+  #roomInfo.hidden + #installBtn { margin-left: auto; }
+  #turnUsage { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+  #turnBarWrap {
+    height: 8px; background: #0c0e12; border: 1px solid var(--border);
+    border-radius: 999px; overflow: hidden;
+  }
+  #turnBar { height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width .3s; }
+  #turnBar.warn { background: linear-gradient(90deg, #f0b34a, var(--bad)); }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -134,10 +159,16 @@
     <span id="viewerBadge" class="badge hidden"></span>
     <span id="netBadge" class="badge hidden"></span>
   </div>
+  <button id="installBtn" class="hidden" title="安装为独立窗口 / 主屏幕应用">⬇ 安装应用</button>
 </header>
 
 <main>
   <section id="landing">
+    <div id="compatNotice" class="card hidden">
+      <h2>当前浏览器环境无法使用 WebRTC</h2>
+      <p>如果控制台出现 <code>RTCPeerConnection is not a constructor</code>，通常是浏览器扩展、公司安全软件/策略禁用了 WebRTC，或浏览器处于 IE/兼容模式。</p>
+      <p>请使用最新版 Chrome / Edge，并确认地址以 <b>https://</b> 开头。排查顺序：无痕窗口 → 禁用 WebRTC 相关扩展 → 检查 <code>chrome://policy</code> 中是否有 WebRTC 策略。</p>
+    </div>
     <div class="card">
       <h2>共享我的屏幕</h2>
       <p>生成一个房间，把链接发给对方，对方点开即可观看。画面在两台电脑之间直连传输。</p>
@@ -145,7 +176,8 @@
       <label><input type="checkbox" id="demoMode"> 演示模式（不采集屏幕，发送测试动画，用于验证连通性）</label>
       <div class="qrow"><span>画质</span>
         <select id="qualitySel">
-          <option value="hd" selected>高清 · 文字最清晰</option>
+          <option value="auto" selected>自动 · 按网络自适应（推荐）</option>
+          <option value="hd">高清 · 文字最清晰</option>
           <option value="balanced">均衡</option>
           <option value="smooth">流畅 · 弱网优先</option>
         </select>
@@ -179,9 +211,15 @@
           <button id="adminRefresh">刷新</button>
         </div>
         <table id="roomTable">
-          <thead><tr><th>房间码</th><th>观看人数</th><th>活跃</th><th></th></tr></thead>
+          <thead><tr><th>房间码</th><th>观看人数</th><th>活跃</th><th>画面封面</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
+        <div id="turnUsage">
+          <div class="qrow"><span>TURN 中继用量 · 本月</span><span style="margin-left:auto;font-size:12px">随「刷新」更新</span></div>
+          <div id="turnUsageText" style="font-size:13px;">加载中…</div>
+          <div id="turnBarWrap" class="hidden"><div id="turnBar"></div></div>
+          <div id="turnHint" style="font-size:12px; color:var(--dim);"></div>
+        </div>
       </div>
       <button id="adminBack" class="danger">返回首页</button>
     </div>
@@ -205,7 +243,8 @@
       </div>
     </div>
     <div id="topRight">
-      <select id="qualityLive" class="hidden" title="画质（切换即时生效）">
+      <select id="qualityLive" class="hidden" title="画质（切换即时生效；自动挡按丢包/RTT 调整）">
+        <option value="auto">自动 · 按网络自适应（推荐）</option>
         <option value="hd">高清 · 文字最清晰</option>
         <option value="balanced">均衡</option>
         <option value="smooth">流畅 · 弱网优先</option>
@@ -219,6 +258,7 @@
     </div>
     <div id="statusBar">
       <span id="sigBadge" class="badge"></span>
+      <span id="autoBadge" class="badge hidden"></span>
       <span id="mediaStats" class="badge hidden"></span>
     </div>
     <div id="errorBox" class="hidden">
@@ -268,7 +308,25 @@ const QUALITY_PRESETS = {
   balanced: { contentHint: "detail", degradationPreference: "balanced",           maxBitrate: 3_000_000 },
   smooth:   { contentHint: "motion", degradationPreference: "balanced",           maxBitrate: 1_500_000 },
 };
-let currentQuality = "hd";
+let currentQuality = "hd"; // 实际生效档位（自动挡下由监测逻辑改写）
+let qualityMode = "auto";  // "auto" | "hd" | "balanced" | "smooth"
+
+// 自动挡：每 2 秒采样一次（与统计徽标同一节奏），带滞回与冷却，避免档位抖动。
+const QUALITY_ORDER = ["smooth", "balanced", "hd"];
+const QUALITY_LABEL = { hd: "高清", balanced: "均衡", smooth: "流畅" };
+const AUTO_TUNING = {
+  downLoss: 0.06,   // 丢包超过 6% → 降档
+  downRtt: 0.45,    // RTT 超过 450ms → 降档
+  upLoss: 0.015,    // 丢包低于 1.5% 且稳定 → 考虑升档
+  upRtt: 0.18,      // RTT 低于 180ms 且稳定 → 考虑升档
+  badSamples: 2,    // 连续 2 次（约 4 秒）变差才降档
+  goodSamples: 8,   // 连续 8 次（约 16 秒）良好才升档
+  minChangeMs: 8000,
+  minUpgradeMs: 15000,
+};
+let autoTimer = null;
+let autoState = { loss: null, rtt: null, bad: 0, good: 0, lastChange: 0 };
+let autoEpoch = 0; // 每次重置递增，丢弃会话切换时仍在途的旧采样
 
 let role = null;        // "host" | "guest"
 let room = null;        // 房间码
@@ -293,6 +351,23 @@ let mediaRecorder = null;    // 观看端录制
 let recordChunks = [];
 let recordTimer = null;
 let recordSeconds = 0;
+let coverTimer = null;       // 共享端：定期上传管理员列表封面
+let coverFirstTimer = null;
+let coverCanvas = null;
+let webrtcOk = false;        // 启动时探测 WebRTC 是否被环境禁用
+
+// WebRTC 可用性探测：公司策略 / 安全软件 / 隐私扩展可能移除或篡改 RTCPeerConnection，
+// 页面表现为 "RTCPeerConnection is not a constructor"。提前探测以便给出明确提示。
+function probeWebrtc() {
+  if (typeof window.RTCPeerConnection !== "function") return false;
+  try {
+    const probe = new window.RTCPeerConnection();
+    try { probe.close(); } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const MAX_VIEWERS = 8;   // 普通观看端上限（与 Worker 端保持一致）
 const peers = new Map(); // 共享端：viewerId → { pc, admin }
@@ -367,8 +442,12 @@ function cleanup() {
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
   if (demoWorker) { demoWorker.terminate(); demoWorker = null; }
   if (hostPingTimer) { clearInterval(hostPingTimer); hostPingTimer = null; }
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  if (coverTimer) { clearInterval(coverTimer); coverTimer = null; }
+  if (coverFirstTimer) { clearTimeout(coverFirstTimer); coverFirstTimer = null; }
   for (const [, p] of peers) { try { p.pc.close(); } catch {} }
   peers.clear();
+  resetAutoQuality();
   if (pc) { try { pc.close(); } catch {} pc = null; }
   if (localStream) {
     for (const t of localStream.getTracks()) { try { t.stop(); } catch {} }
@@ -408,21 +487,167 @@ async function applyQualityPreset(name, targetPc) {
   }
 }
 
+// 自动画质：共享端按所有普通观看端的「最差」实时指标决定全局档位。
+// 丢包取 remote-inbound-rtp（RTCP RR 回传），RTT 依次取 RR / candidate-pair；
+// qualityLimitationReason === "bandwidth" 也视为需要降档。隐身管理员不参与。
+function resetAutoQuality() {
+  autoEpoch++;
+  autoState = { loss: null, rtt: null, bad: 0, good: 0, lastChange: 0 };
+  for (const p of peers.values()) p.qPrev = null;
+  $("autoBadge").classList.add("hidden");
+}
+
+function updateAutoBadge(bandwidthLimited) {
+  const b = $("autoBadge");
+  if (closing || role !== "host" || qualityMode !== "auto") { b.classList.add("hidden"); return; }
+  const parts = [`自动画质 · ${QUALITY_LABEL[currentQuality] || currentQuality}`];
+  if (autoState.loss != null) parts.push(`丢包 ${(autoState.loss * 100).toFixed(1)}%`);
+  if (autoState.rtt != null) parts.push(`${Math.round(autoState.rtt * 1000)}ms`);
+  if (bandwidthLimited) parts.push("带宽受限");
+  b.textContent = parts.join(" · ");
+  b.className = "badge" + (currentQuality === "smooth" ? " bad" : currentQuality === "hd" ? " ok" : "");
+}
+
+async function autoSamplePeer(p) {
+  const stats = await p.pc.getStats();
+  let out = null, rin = null, pair = null;
+  stats.forEach((r) => {
+    if (r.type === "outbound-rtp" && r.kind === "video") out = r;
+    else if (r.type === "remote-inbound-rtp" && r.kind === "video") rin = r;
+    else if (r.type === "candidate-pair" && (r.selected === true || r.nominated === true)) pair = r;
+  });
+  let loss = null;
+  if (rin && typeof rin.packetsLost === "number" && out && typeof out.packetsSent === "number") {
+    const prev = p.qPrev;
+    if (prev) {
+      const dSent = out.packetsSent - prev.sent;
+      const dLost = rin.packetsLost - prev.lost;
+      if (dSent > 0) loss = Math.max(0, dLost) / (dSent + Math.max(0, dLost));
+    }
+    p.qPrev = { sent: out.packetsSent, lost: rin.packetsLost };
+  } else {
+    p.qPrev = null;
+    if (rin && typeof rin.fractionLost === "number" && rin.fractionLost >= 0) loss = rin.fractionLost;
+  }
+  const rtt = typeof rin?.roundTripTime === "number" ? rin.roundTripTime
+    : typeof pair?.currentRoundTripTime === "number" ? pair.currentRoundTripTime : null;
+  return { loss, rtt, reason: out?.qualityLimitationReason || "none" };
+}
+
+let autoBusy = false;
+async function autoQualityTick() {
+  if (autoBusy || role !== "host" || qualityMode !== "auto") return;
+  autoBusy = true;
+  const epoch = autoEpoch;
+  try {
+    const human = [...peers.values()].filter((p) => !p.admin && p.pc.connectionState === "connected");
+    if (human.length === 0) { updateAutoBadge(false); return; }
+    let worstLoss = null, worstRtt = null, bandwidthLimited = false;
+    for (const p of human) {
+      try {
+        const s = await autoSamplePeer(p);
+        if (s.loss != null) worstLoss = Math.max(worstLoss ?? 0, s.loss);
+        if (s.rtt != null) worstRtt = Math.max(worstRtt ?? 0, s.rtt);
+        if (s.reason === "bandwidth") bandwidthLimited = true;
+      } catch {}
+    }
+    // 采样期间用户可能已切回手动挡、停止共享或切换了会话，别覆盖用户选择
+    if (epoch !== autoEpoch || closing || role !== "host" || qualityMode !== "auto") return;
+    // 平滑：单次尖峰不触发切换
+    if (worstLoss != null) autoState.loss = autoState.loss == null ? worstLoss : autoState.loss * 0.65 + worstLoss * 0.35;
+    if (worstRtt != null) autoState.rtt = autoState.rtt == null ? worstRtt : autoState.rtt * 0.65 + worstRtt * 0.35;
+
+    const st = autoState;
+    const bad = bandwidthLimited ||
+      (st.loss != null && st.loss > AUTO_TUNING.downLoss) ||
+      (st.rtt != null && st.rtt > AUTO_TUNING.downRtt);
+    const good = !bandwidthLimited && (st.loss != null || st.rtt != null) &&
+      (st.loss == null || st.loss < AUTO_TUNING.upLoss) &&
+      (st.rtt == null || st.rtt < AUTO_TUNING.upRtt);
+    if (bad) { st.bad++; st.good = 0; }
+    else if (good) { st.good++; st.bad = 0; }
+    else { st.bad = 0; st.good = Math.max(0, st.good - 1); }
+
+    const idx = QUALITY_ORDER.indexOf(currentQuality);
+    const now = Date.now();
+    if (st.bad >= AUTO_TUNING.badSamples && idx > 0 && now - st.lastChange >= AUTO_TUNING.minChangeMs) {
+      currentQuality = QUALITY_ORDER[idx - 1];
+      st.bad = 0;
+      st.lastChange = now;
+      await applyQualityPreset(currentQuality);
+    } else if (st.good >= AUTO_TUNING.goodSamples && idx < QUALITY_ORDER.length - 1 && now - st.lastChange >= AUTO_TUNING.minUpgradeMs) {
+      currentQuality = QUALITY_ORDER[idx + 1];
+      st.good = 0;
+      st.lastChange = now;
+      await applyQualityPreset(currentQuality);
+    }
+    updateAutoBadge(bandwidthLimited);
+  } finally {
+    autoBusy = false;
+  }
+}
+
+// 画质选择（落地页 / 共享中下拉共用）：选定具体档位即退出自动挡
+function setQualityMode(mode) {
+  qualityMode = ["auto", "hd", "balanced", "smooth"].includes(mode) ? mode : "auto";
+  try { localStorage.setItem("sc_quality_mode", qualityMode); } catch {}
+  $("qualitySel").value = qualityMode;
+  $("qualityLive").value = qualityMode;
+  resetAutoQuality();
+  if (qualityMode !== "auto") currentQuality = qualityMode;
+  applyQualityPreset(currentQuality);
+  if (qualityMode === "auto" && role === "host") updateAutoBadge(false);
+}
+
+// 管理员房间列表封面：把共享端本地预览缩成 320×180 JPEG，每 20 秒上传一张。
+// 只上传「有效帧」：过暗/纯色（黑屏、切源瞬间）直接跳过。封面仅管理员列表可见，
+// 不转发给观看端；房间失效后由目录自动清理。
+async function captureCover() {
+  if (role !== "host" || closing) return;
+  if (!video.videoWidth || video.readyState < 2) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const W = 320, H = 180;
+    if (!coverCanvas) coverCanvas = document.createElement("canvas");
+    coverCanvas.width = W;
+    coverCanvas.height = H;
+    const g = coverCanvas.getContext("2d", { willReadFrequently: true });
+    if (!g) return;
+    const sw = video.videoWidth, sh = video.videoHeight;
+    const scale = Math.max(W / sw, H / sh);
+    const dw = sw * scale, dh = sh * scale;
+    g.drawImage(video, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    // 有效帧判断：每 16 个像素采样一次亮度，超过 95% 是暗色则跳过
+    const px = g.getImageData(0, 0, W, H).data;
+    let lit = 0, samples = 0;
+    for (let i = 0; i < px.length; i += 64) {
+      const l = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      if (l > 24) lit++;
+      samples++;
+    }
+    if (samples === 0 || lit / samples < 0.03) return;
+    const data = coverCanvas.toDataURL("image/jpeg", 0.6);
+    if (data.length <= 80_000) send({ type: "cover", data });
+  } catch {}
+}
+
 // ---------- 信令 ----------
 
 function wsConnect(onOpen) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const params = new URLSearchParams({ room, role: adminToken && role === "guest" ? "admin" : role });
   if (adminToken && role === "guest") params.set("token", adminToken);
-  ws = new WebSocket(`${proto}://${location.host}/ws?` + params.toString());
-  ws.onopen = onOpen;
-  ws.onmessage = (e) => {
+  const socket = new WebSocket(`${proto}://${location.host}/ws?` + params.toString());
+  ws = socket;
+  socket.onopen = () => { if (ws === socket) onOpen(); };
+  socket.onmessage = (e) => {
+    if (ws !== socket) return; // 已退出/已换新连接：忽略旧信令
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
     handleSignal(msg);
   };
-  ws.onclose = () => {
-    if (closing) return;
+  socket.onclose = () => {
+    if (closing || ws !== socket) return; // 旧连接：已被 cleanup 或新连接替换
     ws = null;
     if (!$("errorBox").classList.contains("hidden")) return;
     // 观看端无本地状态，信令断线时自动重新进入房间（DO 会顶掉同角色僵尸连接）
@@ -436,7 +661,7 @@ function wsConnect(onOpen) {
     }
     showError("与信令服务器的连接已断开。");
   };
-  ws.onerror = () => {};
+  socket.onerror = () => {};
 }
 
 function send(obj) {
@@ -541,8 +766,15 @@ async function createViewerPc(id, admin) {
     try { peers.get(id).pc.close(); } catch {}
     peers.delete(id);
   }
-  const c = new RTCPeerConnection(iceConfig);
+  let c;
+  try {
+    c = new RTCPeerConnection(iceConfig);
+  } catch {
+    showError("浏览器无法创建 WebRTC 连接（RTCPeerConnection 被禁用或不可用）。请用最新版 Chrome/Edge，并检查安全软件/扩展/公司策略。");
+    return;
+  }
   for (const track of localStream.getTracks()) c.addTrack(track, localStream);
+  preferAv1Codecs(c); // 在 createOffer 之前设定编解码器优先级
   c.onicecandidate = (e) => {
     if (e.candidate) send({ type: "ice", to: id, candidate: e.candidate.toJSON() });
   };
@@ -599,7 +831,10 @@ async function applyNewStream(newStream) {
   }
 
   localStream = newStream;
-  if (role === "host") video.srcObject = newStream;
+  if (role === "host") {
+    video.srcObject = newStream;
+    setTimeout(captureCover, 1200); // 换源后尽快更新管理员列表封面
+  }
 
   // 回收旧资源：先摘 ended 监听再 stop，避免误触 stopShare；演示模式的 Worker 一并回收
   if (oldVideo) {
@@ -767,6 +1002,34 @@ function handleHostStopped() {
 
 // ---------- WebRTC ----------
 
+// AV1 优先：支持的浏览器把 AV1 排到编码列表最前（同码率下屏幕文字更清晰），
+// 其余编码器保持浏览器默认顺序。每个主编码器与其随附的 RTX/RED 条目作为一组
+// 整体移动，避免破坏 apt 关联；不支持 AV1 时顺序不变，行为不变。
+const CODEC_COMPANION = new Set(["video/rtx", "video/red", "video/ulpfec"]);
+
+function preferAv1Codecs(c) {
+  if (typeof RTCRtpSender === "undefined" || !RTCRtpSender.getCapabilities) return;
+  let caps;
+  try { caps = RTCRtpSender.getCapabilities("video"); } catch { return; }
+  if (!caps || !caps.codecs || caps.codecs.length === 0) return;
+  const groups = [];
+  for (const codec of caps.codecs) {
+    const mime = String(codec.mimeType || "").toLowerCase();
+    if (groups.length > 0 && CODEC_COMPANION.has(mime)) groups[groups.length - 1].push(codec);
+    else groups.push([codec]);
+  }
+  const rankOf = (mime) => (String(mime || "").toLowerCase() === "video/av1" ? 0 : 1);
+  const ordered = groups
+    .map((g, i) => ({ g, i, rank: rankOf(g[0].mimeType) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .flatMap((x) => x.g);
+  for (const t of c.getTransceivers()) {
+    const kind = t.sender?.track?.kind || t.receiver?.track?.kind;
+    if (kind !== "video") continue;
+    try { t.setCodecPreferences(ordered); } catch {}
+  }
+}
+
 function newPeerConnection() {
   const c = new RTCPeerConnection(iceConfig);
   c.onconnectionstatechange = () => {
@@ -830,7 +1093,12 @@ async function onRemoteSdp(msg) {
       clearTimeout(reconnectTimer);
       waitingForHost = false;
       if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
-      pc = newPeerConnection();
+      try {
+        pc = newPeerConnection();
+      } catch {
+        showError("浏览器无法创建 WebRTC 连接（RTCPeerConnection 被禁用或不可用）。请用最新版 Chrome/Edge，并检查安全软件/扩展/公司策略。");
+        return;
+      }
       pc.ontrack = (e) => {
         video.srcObject = e.streams[0];
         video.play().catch(() => {}); // 静音起播，不会被自动播放策略拦截
@@ -842,6 +1110,7 @@ async function onRemoteSdp(msg) {
         }
       };
       await pc.setRemoteDescription(msg.sdp);
+      preferAv1Codecs(pc); // answer 侧同样按 AV1 优先排列（在 createAnswer 之前）
       await pc.setLocalDescription(await pc.createAnswer());
       gatherAndSend(pc, (desc) => send({ type: "sdp", kind: "answer", sdp: desc }));
     } else if (msg.kind === "answer" && role === "host") {
@@ -865,11 +1134,13 @@ function maybeShowUnmute(stream) {
 // ---------- 共享端 ----------
 
 async function startShare(codeOverride) {
+  if (!webrtcOk) { $("compatNotice").classList.remove("hidden"); return; }
   room = codeOverride || genCode(); // 刷新恢复时保持原房间码
   sessionStorage.setItem("sc_host_room", room); // 标记本标签页是共享端（刷新恢复用）
   sessionStorage.setItem("sc_host_demo", $("demoMode").checked ? "1" : "0");
   sessionStorage.setItem("sc_host_pass", $("roomPass").value.trim()); // 恢复时自动重设口令
   role = "host";
+  closing = false; // 同一标签页内停止后重新共享：清除上一次的挂断标记
   $("shareBtn").disabled = true;
   const link = `${location.origin}/?room=${room}`;
   await loadTurnCreds(); // 建立 pc 前拿到 TURN 凭证（若有）
@@ -897,14 +1168,24 @@ async function startShare(codeOverride) {
 
   showStage();
   video.srcObject = localStream; // 本地预览
+  // 管理员列表封面：先拍一张，之后每 20 秒更新（黑屏/纯色帧自动跳过）
+  clearTimeout(coverFirstTimer);
+  clearInterval(coverTimer);
+  coverFirstTimer = setTimeout(captureCover, 3000);
+  coverTimer = setInterval(captureCover, 20000);
   $("stopBtn").classList.remove("hidden");
   $("switchBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
   $("fsBtn").classList.remove("hidden");
   if (document.pictureInPictureEnabled) $("pipBtn").classList.remove("hidden");
-  $("qualityLive").value = currentQuality;
+  $("qualityLive").value = qualityMode;
   updateViewerCount();
+  resetAutoQuality();
   await applyQualityPreset(currentQuality); // 采集轨道的 contentHint
+  // 统计 / 自动画质监测（共享端也要采样发送侧数据）
+  if (!statsTimer) statsTimer = setInterval(refreshStats, 2000);
+  if (!autoTimer) autoTimer = setInterval(autoQualityTick, 2000);
+  if (qualityMode === "auto") updateAutoBadge(false);
   history.replaceState(null, "", "/?room=" + room);
   // 心跳：让目录中的房间保持"活跃"（管理员房间列表依赖它）
   hostPingTimer = setInterval(() => send({ type: "ping" }), 4 * 60 * 1000);
@@ -978,8 +1259,14 @@ function makeDemoStream(code) {
 // ---------- 观看端 ----------
 
 async function startWatch(code, opts = {}) {
+  if (!webrtcOk) {
+    if (opts.adminToken) alert("当前浏览器环境不支持 WebRTC，无法隐身观看。请使用最新版 Chrome/Edge，并检查安全软件/扩展/公司策略。");
+    else $("compatNotice").classList.remove("hidden");
+    return;
+  }
   room = code;
   role = "guest";
+  closing = false;
   adminToken = opts.adminToken || null;
   cameFromAdmin = !!opts.adminToken;
   guestRejoinRetries = 0;
@@ -1008,18 +1295,24 @@ async function refreshStats() {
   if (!activePc) return;
   try {
     const stats = await activePc.getStats();
-    let pair = null, lo = null, ro = null, bytes = null, fps = null;
+    let pair = null, lo = null, ro = null, bytes = null, fps = null, codecId = null;
     stats.forEach((r) => {
       if (r.type === "candidate-pair" && !pair) {
         if (r.selected === true || r.nominated === true ||
             (r.state === "succeeded" && r.currentRoundTripTime !== undefined)) pair = r;
       }
-      if (r.type === "outbound-rtp" && r.kind === "video") { bytes = r.bytesSent; fps = r.framesPerSecond; }
-      if (r.type === "inbound-rtp" && r.kind === "video") { bytes = r.bytesReceived; fps = r.framesPerSecond; }
+      if (r.type === "outbound-rtp" && r.kind === "video") {
+        bytes = r.bytesSent; fps = r.framesPerSecond; codecId = r.codecId;
+      }
+      if (r.type === "inbound-rtp" && r.kind === "video") {
+        bytes = r.bytesReceived; fps = r.framesPerSecond; codecId = r.codecId;
+      }
     });
     if (!pair) return;
     lo = stats.get(pair.localCandidateId);
     ro = stats.get(pair.remoteCandidateId);
+    const codec = codecId ? stats.get(codecId)?.mimeType : null;
+    const codecLabel = codec ? ` · ${codec.replace(/^video\//i, "")}` : "";
 
     const now = performance.now();
     let kbps = null;
@@ -1033,7 +1326,7 @@ async function refreshStats() {
     const dim = video.videoWidth ? ` · ${video.videoWidth}×${video.videoHeight}${fps ? Math.round(fps) + "fps" : ""}` : "";
     const rtt = pair.currentRoundTripTime != null ? ` · ${Math.round(pair.currentRoundTripTime * 1000)}ms` : "";
     const m = $("mediaStats");
-    m.textContent = link + net + rtt + dim;
+    m.textContent = link + net + rtt + dim + codecLabel;
     m.classList.remove("hidden");
   } catch {}
 }
@@ -1084,21 +1377,30 @@ function submitRoomPass() {
 $("passBtn").addEventListener("click", submitRoomPass);
 $("passInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitRoomPass(); });
 
-// 画质：落地页选择（开共享前）与共享中即时切换，两处下拉联动
-$("qualitySel").addEventListener("change", (e) => {
-  currentQuality = e.target.value;
-  $("qualityLive").value = currentQuality;
-});
-$("qualityLive").addEventListener("change", (e) => {
-  currentQuality = e.target.value;
-  $("qualitySel").value = currentQuality;
-  applyQualityPreset(currentQuality);
-});
+// 画质：落地页选择（开共享前）与共享中即时切换，两处下拉联动。
+// 选择具体档位 = 手动挡；选择「自动」= 按丢包/RTT 自适应（共享端）。
+$("qualitySel").addEventListener("change", (e) => setQualityMode(e.target.value));
+$("qualityLive").addEventListener("change", (e) => setQualityMode(e.target.value));
 $("switchBtn").addEventListener("click", switchSource);
+
+// 恢复上次的画质模式（默认自动挡）
+(function initQualityMode() {
+  let mode = "auto";
+  try {
+    const saved = localStorage.getItem("sc_quality_mode");
+    if (["auto", "hd", "balanced", "smooth"].includes(saved)) mode = saved;
+  } catch {}
+  qualityMode = mode;
+  if (mode !== "auto") currentQuality = mode;
+  $("qualitySel").value = mode;
+  $("qualityLive").value = mode;
+})();
 
 // ---------- 管理员面板 ----------
 
 const ADMIN_STORE_KEY = "sc_admin_pass";
+// 封面只接受位图 data URL（服务端同样校验），避免 javascript: 等注入
+const COVER_DATA_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
 function showAdmin() {
   $("landing").classList.add("hidden");
@@ -1180,13 +1482,27 @@ async function refreshRooms() {
     const tb = $("roomTable").querySelector("tbody");
     tb.innerHTML = "";
     if (!(d.rooms || []).length) {
-      tb.innerHTML = `<tr><td colspan="4">当前没有活跃房间</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="5">当前没有活跃房间</td></tr>`;
+      refreshTurnUsage();
       return;
     }
     for (const row of d.rooms || []) {
       const tr = document.createElement("tr");
       const mins = Math.max(1, Math.round((Date.now() - Number(row.seen)) / 60000));
       tr.innerHTML = `<td>${row.code}</td><td>${row.viewers}</td><td>${mins} 分钟前</td>`;
+      // 封面帧（共享端每 20 秒上传一次；没有则显示占位符）
+      const coverTd = document.createElement("td");
+      const cover = typeof row.cover === "string" ? row.cover : "";
+      if (COVER_DATA_RE.test(cover)) {
+        const img = document.createElement("img");
+        img.className = "roomCover";
+        img.alt = `${row.code} 画面封面`;
+        img.src = cover;
+        coverTd.appendChild(img);
+      } else {
+        coverTd.textContent = "—";
+      }
+      tr.appendChild(coverTd);
       const td = document.createElement("td");
       const btn = document.createElement("button");
       btn.textContent = "隐身观看";
@@ -1196,12 +1512,100 @@ async function refreshRooms() {
       tb.appendChild(tr);
     }
   } catch {}
+  refreshTurnUsage();
+}
+
+// TURN 用量：Worker 端查询 Cloudflare GraphQL Analytics（本月、本 TURN Key 的出站/入站字节）
+async function refreshTurnUsage() {
+  if (!adminToken) return;
+  const text = $("turnUsageText");
+  const hint = $("turnHint");
+  const wrap = $("turnBarWrap");
+  if (!text || !hint || !wrap) return;
+  text.textContent = "加载中…";
+  hint.textContent = "";
+  wrap.classList.add("hidden");
+  try {
+    const r = await fetch("/admin/turn-usage?token=" + encodeURIComponent(adminToken));
+    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌过期重新登录
+    const d = await r.json();
+    if (!d.enabled) {
+      if (d.reason === "not-configured") {
+        text.textContent = "未配置 Cloudflare 用量查询凭据";
+        hint.textContent = "在 wrangler.toml 设置 CF_ACCOUNT_ID，并执行 wrangler secret put CF_ANALYTICS_TOKEN（权限 Account Analytics: Read）。";
+      } else {
+        text.textContent = "用量查询失败";
+        hint.textContent = d.detail || "请检查 API 令牌权限后重试。";
+      }
+      return;
+    }
+    const gb = (n) => {
+      const v = Number(n) || 0;
+      return v >= 1e12 ? (v / 1e12).toFixed(2) + " TB"
+        : v >= 1e9 ? (v / 1e9).toFixed(2) + " GB"
+        : (v / 1e6).toFixed(1) + " MB";
+    };
+    const quota = Number(d.quotaBytes) || 1e12;
+    const used = Number(d.egressBytes) || 0;
+    const pct = Math.min(100, (used / quota) * 100);
+    text.textContent = `出站 ${gb(used)} / ${gb(quota)}（${pct.toFixed(2)}%） · 入站 ${gb(d.ingressBytes)}`;
+    hint.textContent = `剩余约 ${gb(Math.max(0, quota - used))} · 仅统计本 TURN Key、仅出站计费 · 统计范围 ${d.dateFrom} → ${d.dateTo}（UTC）`;
+    $("turnBar").style.width = Math.max(pct, 0.5) + "%";
+    $("turnBar").classList.toggle("warn", pct >= 80);
+    wrap.classList.remove("hidden");
+  } catch {
+    text.textContent = "用量查询失败（网络错误）";
+  }
+}
+
+// ---------- PWA：安装提示与 Service Worker ----------
+
+let deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault(); // 暂缓浏览器默认提示，改为页内「安装应用」按钮
+  deferredInstallPrompt = e;
+  $("installBtn").classList.remove("hidden");
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  $("installBtn").classList.add("hidden");
+});
+$("installBtn").addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  const btn = $("installBtn");
+  btn.disabled = true;
+  try {
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+  } catch {}
+  deferredInstallPrompt = null;
+  btn.disabled = false;
+  btn.classList.add("hidden");
+});
+// 已作为独立窗口运行（含 iOS 主屏幕模式）：不再显示安装按钮
+if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) {
+  $("installBtn").classList.add("hidden");
+}
+// Service Worker 需要安全上下文（HTTPS 或 localhost）；注册失败不影响正常使用
+if ("serviceWorker" in navigator &&
+    (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
+  });
 }
 
 // URL 参数：?room=XXX 自动进入观看；?demo=1 预勾选演示模式；/admin 或 ?admin 管理面板
 (function init() {
   const p = new URLSearchParams(location.search);
+  webrtcOk = probeWebrtc();
+  if (!webrtcOk) {
+    $("shareBtn").disabled = true;
+    $("watchBtn").disabled = true;
+    $("compatNotice").classList.remove("hidden");
+  }
   if (p.get("demo") === "1") $("demoMode").checked = true;
+  if (p.get("watch") === "1") $("roomInput").focus(); // PWA 快捷方式
+  if (p.get("share") === "1") $("shareBtn").focus();
   if (location.pathname === "/admin" || p.has("admin")) {
     showAdmin();
     return;

@@ -11,8 +11,13 @@ routes = [
 
 # TURN 兜底（Cloudflare Realtime TURN）：TURN_KEY_API_TOKEN 用
 # `npx wrangler secret put TURN_KEY_API_TOKEN` 设置；两者都配置后自动启用
+#
+# TURN 用量监控（可选）：管理员面板显示本月出站流量与免费额度
+#   CF_ACCOUNT_ID = "你的账号ID"                      # 普通变量，可直接写在这里
+#   npx wrangler secret put CF_ANALYTICS_TOKEN        # API 令牌，权限：Account Analytics:Read
 [vars]
 TURN_KEY_ID = "e93a6f95557065fc7dfd3ae8061d1651"
+CF_ACCOUNT_ID = "56b7a606dea43d8763922a42d711c0b3"
 
 # 静态资源（public/ 下的前端页面），由同一个 Worker 托管
 [assets]

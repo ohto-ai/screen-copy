@@ -24,6 +24,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 生成 PWA 图标
+        run: node scripts/gen-icons.mjs
       - name: Deploy
         # secrets 未配置时跳过（job 级 if 不能读 env context，需在 step 级判断）
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
