@@ -8,8 +8,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0f1115",
-  "theme_color": "#0f1115",
+  "background_color": "#08090d",
+  "theme_color": "#08090d",
   "categories": ["productivity", "utilities"],
   "prefer_related_applications": false,
   "icons": [
