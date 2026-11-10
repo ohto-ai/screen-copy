@@ -5,8 +5,14 @@ compatibility_date = "2025-10-01"
 
 # 自定义域名（要求 ohtoai.top 已作为 zone 托管在同一 Cloudflare 账号）
 # 注意：顶层键必须写在所有 [section] 之前
+#
+# 同一个 Worker、同一份代码、一次 deploy 同时服务两个独立 origin：
+#   live.ohtoai.top   直播（单向、1 对多、可 8 人观看）
+#   remote.ohtoai.top 远程协助（1 对 1、双向语音 + 远程控制）
+# 独立 origin 让麦克风/剪贴板等权限、localStorage、Service Worker 天然隔离。
 routes = [
-  { pattern = "live.ohtoai.top", custom_domain = true }
+  { pattern = "live.ohtoai.top", custom_domain = true },
+  { pattern = "remote.ohtoai.top", custom_domain = true }
 ]
 
 # TURN 兜底（Cloudflare Realtime TURN）：TURN_KEY_API_TOKEN 用

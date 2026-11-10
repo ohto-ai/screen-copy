@@ -1,0 +1,29 @@
+[package]
+name = "screencopy-remote-agent"
+version = "0.1.0"
+description = "ScreenCopy remote assist desktop agent (Windows input injection)"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "screencopy_remote_agent_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Tauri production builds use this; keep it even if the dev server is used.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

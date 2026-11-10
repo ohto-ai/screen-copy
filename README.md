@@ -8,6 +8,11 @@
 
 **在线体验：<https://live.ohtoai.top>** · 免安装，浏览器打开即用
 
+同一份代码、同一个 Worker 还部署了 **<https://remote.ohtoai.top>**：1 对 1 远程协助，
+支持双向语音与“经被控端明确允许后”的键鼠控制。两个域名是**相互独立的 origin**，
+权限、localStorage、Service Worker 天然隔离；直播域名保持纯单向，不会请求麦克风或控制权限。
+键鼠注入需要被控端安装桌面端（见 [`desktop/`](desktop/)），纯浏览器仍可共享屏幕和双向语音。
+
 | 落地页 | 共享端 | 观看端 | 管理台 |
 |---|---|---|---|
 | ![落地页](docs/screenshots/landing.png) | ![共享端](docs/screenshots/host.png) | ![观看端](docs/screenshots/viewer.png) | ![管理台](docs/screenshots/admin.png) |
@@ -36,6 +41,9 @@ npm run dev          # http://localhost:8787
 测试连通性无需真实共享屏幕：打开 `http://localhost:8787/?demo=1`，勾选"演示模式"后开始共享，
 它发送一个测试动画画面，用于验证信令与 P2P 链路。
 
+本地调试远程协助：打开 `http://localhost:8787/?mode=remote`（只在 localhost 生效），
+即可在同一个 dev server 上测试 1 对 1、语音与控制流程；生成的协助链接会自动带 `mode=remote`。
+
 ## 部署到 Cloudflare
 
 ```bash
@@ -43,8 +51,10 @@ npx wrangler login   # 浏览器授权一次
 npm run deploy       # 部署为 Worker（predeploy 会先生成 PWA 图标）
 ```
 
-当前已部署并绑定自定义域名：**https://live.ohtoai.top**（配置见 `wrangler.toml` 的 `routes`，
-换成别的子域名改一行重新 `npm run deploy` 即可）。绑定自定义域名后 `*.workers.dev` 地址会自动停用。
+当前已部署并绑定两个自定义域名：**https://live.ohtoai.top**（直播）与
+**https://remote.ohtoai.top**（远程协助），配置见 `wrangler.toml` 的 `routes`。
+两条路由指向**同一个 Worker、同一份代码**，一次 `npm run deploy` 同时生效；
+Cloudflare 会按 hostname 自动创建/续期证书。绑定自定义域名后 `*.workers.dev` 地址会自动停用。
 
 > 国内网络访问 `*.workers.dev` 通常不稳定，自定义域名（走 Cloudflare CDN）更可靠。
 
@@ -52,14 +62,17 @@ npm run deploy       # 部署为 Worker（predeploy 会先生成 PWA 图标）
 
 ```
 screen_copy/
-├─ src/worker.js               # Worker：静态托管 + RoomDO 信令 + TURN 凭证/用量
-├─ public/index.html           # 单页应用（共享端 / 观看端 / 管理面板）
-├─ public/manifest.webmanifest # PWA 清单（可安装为独立窗口应用）
+├─ src/worker.js               # Worker：静态托管 + RoomDO 信令 + TURN 凭证/用量（live / remote 双模式）
+├─ public/index.html           # 单页应用（直播共享端 / 观看端 / 远程协助 / 管理面板）
+├─ public/manifest.webmanifest # PWA 清单（仅直播域名注册 Service Worker）
 ├─ public/sw.js                # Service Worker（离线外壳，API 不缓存）
 ├─ public/icon.svg             # 矢量图标
+├─ desktop/                    # 被控端 Tauri 桌面端（Windows 键鼠注入，可选安装）
+│  ├─ src-tauri/               # Rust：原生确认框 + SendInput 注入
+│  └─ web-shell/               # Tauri 构建期占位页面
 ├─ scripts/gen-icons.mjs       # 生成 PWA PNG 图标（Worker 在缺失时可运行时兜底）
-├─ tests/signaling.test.mjs    # 信令仿真测试（node --test，桩掉 Workers 运行时直接驱动 DO）
-├─ wrangler.toml               # Cloudflare Workers 配置（DO 绑定 / assets / 自定义域名）
+├─ tests/signaling.test.mjs    # 信令仿真测试（含 live / remote 隔离与容量）
+├─ wrangler.toml               # Cloudflare Workers 配置（DO 绑定 / assets / 两个自定义域名）
 └─ .github/workflows/
    ├─ ci.yml                   # push/PR 时干跑构建 + 信令仿真测试
    └─ deploy.yml               # push 到 main 时自动部署（需配置 secrets）
@@ -86,6 +99,24 @@ screen_copy/
 5. **自定义房间码**：开始共享前可填 4-32 位易记房间码（留空自动生成）；房间码不区分大小写，建议同时设置口令
 6. **中英切换**：右上角 `EN / 中文` 按钮切换界面语言，选择记忆在本机
 7. **安装为应用**：Chrome/Edge 地址栏右侧（或页面右上角「安装应用」）可安装为独立窗口应用；iOS Safari 用「添加到主屏幕」。安装后离线也能打开界面外壳
+
+### 远程协助（remote.ohtoai.top）
+
+直播域名保持**纯单向**；需要通话或控制时使用协助域名。两者房间码、目录、配额统计完全隔离。
+
+1. **被控端**：打开 <https://remote.ohtoai.top> → 开始远程协助 → 选择要共享的屏幕（可选系统音频）→ 把协助链接发给对方
+2. **控制端**：打开链接即可看画面；点「开麦」双方可通话；点「请求控制」后，被控端会看到确认框
+3. **被控端确认**：网页弹窗 + 操作系统原生确认框（30 分钟有效）。允许后控制端可操作键鼠；按 `Esc` 或点「断开控制」立即收回
+4. **浏览器模式**：被控端不安装桌面端也能共享屏幕和双向语音，但无法接受键鼠注入；控制端始终只需浏览器
+5. 协助会话**不会**出现在管理员房间列表、不上传封面、不允许管理员隐身加入
+6. **桌面端**（Windows）：源码与构建方法见 [`desktop/README.md`](desktop/README.md)，可生成 MSI / NSIS 安装包；已在 Windows 上实测通过完整控制链路
+
+> 键鼠控制的原生能力在 `desktop/`（Tauri + Windows SendInput）。控制事件走该会话已有的
+> DataChannel（可靠通道传点击/按键，不可靠通道传鼠标移动），不经过信令服务器。
+> **共享时必须选择“整个屏幕”**：共享窗口/标签页时画面坐标与屏幕坐标不一致，页面会拒绝控制请求。
+>
+> **通话回声提示**：如果同时共享系统音频又外放对方语音，共享端的系统音频采集可能把
+> 对方声音再传回去形成回授。建议戴耳机，或只开麦克风、不勾选系统音频。
 
 ### 管理员控制台（可选）
 
@@ -177,6 +208,15 @@ Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.c
   桌面/Android 用整个舞台进入全屏并尝试锁定横屏；`viewport-fit=cover` 适配刘海安全区。
 - **PWA**：manifest + Service Worker（导航网络优先、静态资源缓存优先），
   安装后以独立窗口运行；`/ws`、`/turn-creds`、`/admin/*` 永不进入缓存。
+- **双模式隔离**：Worker 按 hostname 决定 `live` / `remote`，DO 实例名带
+  `${mode}:${room}` 前缀，目录用 `global` / `remote:global` 两个实例；协助会话
+  不进管理员列表、不接收封面、容量固定 1，`/admin/*` 在协助域名直接 404。
+- **远程协助数据面**：每条连接在首次 offer 前预建 `ctl`（可靠有序）与
+  `input`（不可靠、零重传）两个 DataChannel；控制授权、鼠标/键盘事件都走这里，
+  不经过信令服务器，也不需要重新协商。
+- **双向语音**：共享端在 offer 里预建一条 `sendrecv` audio m-line，先挂静音轨；
+  任一端开麦只对该 sender `replaceTrack`。控制端把所有远端音轨聚合进一个
+  `MediaStream`，避免系统音频与语音两条 m-line 互相覆盖。
 - 演示模式：`canvas.captureStream()` 代替 `getDisplayMedia`，用于无屏幕采集环境下验证全链路。
 - 关键实现细节：发送 SDP 必须在发送那一刻读取 `pc.localDescription`
   （候选是收集过程中逐个填入的，提前捕获的快照里没有候选——详见 `public/index.html` 中的注释）。

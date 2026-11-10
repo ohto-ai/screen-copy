@@ -563,6 +563,46 @@
   #passInput { text-align: center; font-family: var(--mono) !important; letter-spacing: 0.14em; padding: 12px; }
   #passErr { color: var(--bad); font-size: 12px; min-height: 18px; text-align: center; }
   #passBtn { border-radius: 12px; padding: 11px; }
+
+  /* ---------- remote assist: mic / control ---------- */
+  #controlRequest {
+    position: absolute; inset: 0; z-index: 11;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+    background: rgba(3, 4, 8, 0.78);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  #controlRequestCard {
+    width: 100%; max-width: 420px;
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 26px;
+    border: 1px solid rgba(255, 107, 107, 0.4);
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(255, 107, 107, 0.1), rgba(255, 255, 255, 0.025));
+    box-shadow: var(--shadow);
+  }
+  #controlRequestCard p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+  .control-actions { display: flex; gap: 10px; margin-top: 4px; }
+  .control-actions button { flex: 1; padding: 11px; border-radius: 12px; }
+  #controlBanner {
+    position: absolute; top: 60px; left: 50%; transform: translateX(-50%);
+    z-index: 8; display: flex; align-items: center; gap: 9px;
+    padding: 9px 10px 9px 14px;
+    border: 1px solid rgba(255, 107, 107, 0.5);
+    border-radius: 999px;
+    background: rgba(24, 6, 8, 0.9);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    color: #ffc6c6; font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+    animation: fadeUp .25s ease both;
+  }
+  .control-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 10px var(--bad); animation: recpulse 1.2s ease-in-out infinite; flex: none; }
+  #controlBanner button { padding: 4px 10px; border-radius: 999px; font-size: 11.5px; }
+  #micBtn.on { color: var(--ok); border-color: rgba(61, 220, 151, 0.35); background: rgba(61, 220, 151, 0.09); }
+  #controlBtn.controlling { color: var(--warn); border-color: rgba(245, 185, 85, 0.4); background: rgba(245, 185, 85, 0.1); }
+  body.controlling, body.controlling #stage { user-select: none; -webkit-user-select: none; }
+  body.controlling #video { cursor: crosshair; }
+  @media (max-width: 820px) { #controlBanner { top: 54px; max-width: calc(100% - 20px); } }
   @keyframes recpulse { 50% { filter: brightness(1.18); box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.18); } }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
@@ -651,7 +691,7 @@
     </span>
     <span class="brand-text">
       <span class="brand-name">ScreenCopy</span>
-      <span class="brand-sub" data-i18n="brand.sub">P2P 直连 · 服务器不转发媒体</span>
+      <span id="brandSub" class="brand-sub" data-i18n="brand.sub">P2P 直连 · 服务器不转发媒体</span>
     </span>
   </div>
   <div class="header-right">
@@ -689,9 +729,9 @@
     </div>
 
     <div class="hero">
-      <div class="eyebrow"><span class="dot"></span><span data-i18n="hero.eyebrow">端到端加密 · 免安装 · 最多 8 人同看</span></div>
-      <h1><span data-i18n="hero.title1">把屏幕，</span><span class="grad" data-i18n="hero.title2">直接递给对方</span></h1>
-      <p class="hero-sub" data-i18n="hero.sub">浏览器打开即用。实时画面在两台电脑之间点对点传输，服务器只负责握手。</p>
+      <div class="eyebrow"><span class="dot"></span><span id="heroEyebrow" data-i18n="hero.eyebrow">端到端加密 · 免安装 · 最多 8 人同看</span></div>
+      <h1><span id="heroTitle1" data-i18n="hero.title1">把屏幕，</span><span id="heroTitle2" class="grad" data-i18n="hero.title2">直接递给对方</span></h1>
+      <p id="heroSub" class="hero-sub" data-i18n="hero.sub">浏览器打开即用。实时画面在两台电脑之间点对点传输，服务器只负责握手。</p>
     </div>
 
     <div class="landing-grid">
@@ -705,8 +745,8 @@
             </svg>
           </div>
           <div>
-            <h2 data-i18n="share.title">共享我的屏幕</h2>
-            <p data-i18n="share.sub">生成房间，把链接发给对方，对方点开就能看。</p>
+            <h2 id="shareTitle" data-i18n="share.title">共享我的屏幕</h2>
+            <p id="shareSub" data-i18n="share.sub">生成房间，把链接发给对方，对方点开就能看。</p>
           </div>
         </div>
 
@@ -735,6 +775,7 @@
         <button id="restoreBtn" class="primary hidden"></button>
         <button id="shareBtn" class="primary btn-lg" data-i18n="share.start">开始共享</button>
         <div id="shareLink"></div>
+        <p id="remoteNativeNote" class="field-hint hidden" data-i18n="remote.nativeHint"></p>
       </div>
 
       <div class="card watch-card">
@@ -746,27 +787,27 @@
             </svg>
           </div>
           <div>
-            <h2 data-i18n="watch.title">观看对方的屏幕</h2>
-            <p data-i18n="watch.sub">打开对方发来的链接会自动进入，也可以手动输入房间码。</p>
+            <h2 id="watchTitle" data-i18n="watch.title">观看对方的屏幕</h2>
+            <p id="watchSub" data-i18n="watch.sub">打开对方发来的链接会自动进入，也可以手动输入房间码。</p>
           </div>
         </div>
 
         <input type="text" id="roomInput" class="code-input" placeholder="K7P2XQ" maxlength="64" autocomplete="off">
         <button id="watchBtn" class="primary btn-lg" data-i18n="watch.enter">进入观看</button>
         <div class="mini-features" aria-hidden="true">
-          <span data-i18n="watch.f1">自动画质</span><span data-i18n="watch.f2">AV1 优先</span><span data-i18n="watch.f3">录制</span><span data-i18n="watch.f4">全屏 / PiP</span>
+          <span id="stripWatch1" data-i18n="watch.f1">自动画质</span><span id="stripWatch2" data-i18n="watch.f2">AV1 优先</span><span id="stripWatch3" data-i18n="watch.f3">录制</span><span id="stripWatch4" data-i18n="watch.f4">全屏 / PiP</span>
         </div>
         <div class="card-foot" data-i18n="watch.foot">房间码不区分大小写 · 直接粘贴观看链接也可以</div>
       </div>
     </div>
 
     <div class="feature-strip">
-      <span data-i18n="strip.p2p">P2P 直连</span>
-      <span data-i18n="strip.turn">TURN 兜底</span>
-      <span data-i18n="strip.viewers">最多 8 人同看</span>
-      <span data-i18n="strip.install">可安装为应用</span>
+      <span id="strip1" data-i18n="strip.p2p">P2P 直连</span>
+      <span id="strip2" data-i18n="strip.turn">TURN 兜底</span>
+      <span id="strip3" data-i18n="strip.viewers">最多 8 人同看</span>
+      <span id="strip4" data-i18n="strip.install">可安装为应用</span>
     </div>
-    <p class="landing-foot" data-i18n="landing.foot">ScreenCopy · MIT · 房间失效后目录数据自动清理</p>
+    <p id="landingFoot" class="landing-foot" data-i18n="landing.foot">ScreenCopy · MIT · 房间失效后目录数据自动清理</p>
   </section>
 
   <section id="adminPanel" class="hidden">
@@ -819,7 +860,7 @@
   </section>
 
   <section id="stage" class="hidden">
-    <video id="video" autoplay playsinline webkit-playsinline x-webkit-airplay="allow" muted></video>
+    <video id="video" tabindex="0" autoplay playsinline webkit-playsinline x-webkit-airplay="allow" muted></video>
     <div id="placeholder">
       <div class="spinner"></div>
       <div id="placeholderText" data-i18n="stage.prepare">正在准备…</div>
@@ -835,7 +876,25 @@
         <button id="passBtn" class="primary btn-block" data-i18n="stage.passEnter">进入</button>
       </div>
     </div>
+    <div id="controlRequest" class="hidden">
+      <div id="controlRequestCard">
+        <div class="pass-title" data-i18n="remote.controlRequestTitle">远程控制请求</div>
+        <p id="controlRequestBody" data-i18n="remote.controlRequestBody">对方请求控制这台电脑的键盘和鼠标。允许后对方可以操作你的电脑，请确认你信任对方。</p>
+        <p id="controlRequestHint" class="field-hint hidden"></p>
+        <div class="control-actions">
+          <button id="controlDenyBtn" class="danger" data-i18n="remote.controlDeny">拒绝</button>
+          <button id="controlAllowBtn" class="primary" data-i18n="remote.controlAllow">允许控制</button>
+        </div>
+      </div>
+    </div>
+    <div id="controlBanner" class="hidden" role="status" aria-live="polite">
+      <span class="control-dot" aria-hidden="true"></span>
+      <span id="controlBannerText"></span>
+      <button id="controlBannerBtn" class="danger"></button>
+    </div>
     <div id="topRight">
+      <button id="controlBtn" class="hidden" data-i18n="remote.controlRequest" data-i18n-title="remote.controlTitle" title="请求对方允许你控制键鼠">🖱 请求控制</button>
+      <button id="micBtn" class="hidden" data-i18n="remote.micOff" data-i18n-title="remote.micTitle" title="开启麦克风（双向语音）">🎙 开麦</button>
       <select id="qualityLive" class="hidden" data-i18n-title="stage.qualityTitle" title="画质（切换即时生效；自动挡按丢包/RTT 调整）">
         <option value="auto" data-i18n="quality.auto">自动 · 按网络自适应（推荐）</option>
         <option value="hd" data-i18n="quality.hd">高清 · 文字最清晰</option>
@@ -900,6 +959,34 @@
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
+
+// ---------- 运行模式：同一份代码，两个独立 origin ----------
+// live.ohtoai.top   = 单向直播（1 对多）
+// remote.ohtoai.top = 远程协助（1 对 1，双向语音 + 键鼠控制）
+// 本地开发：localhost?mode=remote 可模拟协助模式（Worker 端同样只信任 localhost 的参数）。
+const REMOTE_HOST = "remote.ohtoai.top";
+const HOST = String(location.hostname || "").toLowerCase().replace(/\.$/, "");
+const IS_LOCAL_HOST = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(HOST);
+const MODE = HOST === REMOTE_HOST ||
+  (IS_LOCAL_HOST && new URLSearchParams(location.search).get("mode") === "remote") ? "remote" : "live";
+const isRemote = MODE === "remote";
+// 本地开发时协助模式的链接/请求需要显式带 mode 参数；正式域名由 hostname 决定，不信任客户端参数。
+const MODE_QS = isRemote && IS_LOCAL_HOST ? "&mode=remote" : "";
+
+// Tauri 桌面端桥（被控端注入键鼠需要原生能力；浏览器能看画面和通话，但不能注入输入）
+function getNativeInvoke() {
+  try {
+    const t = window.__TAURI__;
+    if (t && t.core && typeof t.core.invoke === "function") return t.core.invoke.bind(t.core);
+    if (t && typeof t.invoke === "function") return t.invoke.bind(t);
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+      return window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+    }
+  } catch {}
+  return null;
+}
+const nativeInvoke = getNativeInvoke();
+const nativeAvailable = !!nativeInvoke;
 
 // ---------- 国际化：中文 / English（记忆在本机 localStorage） ----------
 const I18N = {
@@ -1074,6 +1161,67 @@ const I18N = {
     "cand.unknown": "未知",
     "demo.title": "ScreenCopy 演示流 · 房间 {code}",
     "demo.hint": "如果你能看到这一行，说明 P2P 链路已打通",
+    // ---------- 远程协助（remote.ohtoai.top） ----------
+    "remote.appTitle": "ScreenCopy 远程协助 · 1 对 1 双向语音与远程控制",
+    "remote.appDescription": "1 对 1 远程协助：屏幕、语音与键鼠控制点对点加密传输，服务器只负责握手。",
+    "remote.brandSub": "远程协助 · 1 对 1 · P2P 直连",
+    "remote.heroEyebrow": "1 对 1 · 双向语音 · 经你允许才能控制",
+    "remote.heroTitle1": "远程协助，",
+    "remote.heroTitle2": "看得见也帮得上",
+    "remote.heroSub": "共享屏幕并开麦通话；对方请求后，经你确认才能操作键鼠。所有媒体走点对点加密传输。",
+    "remote.shareTitle": "共享我的屏幕，接受协助",
+    "remote.shareSub": "生成协助链接，对方打开后可看画面、通话；键鼠控制需要你每次明确允许。",
+    "remote.watchTitle": "协助对方",
+    "remote.watchSub": "打开对方发来的协助链接，或输入协助码。连接后可请求控制对方键鼠。",
+    "remote.shareStart": "开始远程协助",
+    "remote.watchEnter": "连接协助",
+    "remote.copy": "复制协助链接",
+    "remote.copyTitle": "复制协助链接",
+    "remote.copied": "已复制 ✓",
+    "remote.restore": "恢复协助会话（{room}）",
+    "remote.nativeHint": "被控端安装桌面端后可接受键鼠控制；纯浏览器模式仍可共享屏幕和双向语音。",
+    "remote.strip1": "1 对 1",
+    "remote.strip2": "双向语音",
+    "remote.strip3": "键鼠控制",
+    "remote.strip4": "端到端加密",
+    "remote.landingFoot": "ScreenCopy 远程协助 · 会话结束即断开 · 媒体不经过服务器",
+    "remote.waitingPeer": "等待对方加入协助… 把协助链接发给对方",
+    "remote.peerJoined": "对方已加入，正在建立 P2P 连接…",
+    "remote.peerLeft": "对方已离开协助",
+    "remote.sharing": "协助中 · 对方已连接",
+    "remote.connected": "P2P 已连接 · 远程协助就绪",
+    "remote.peerConnected": "👁 对方已连接",
+    "remote.peerWaiting": "👁 等待对方",
+    "remote.roomFull": "协助会话已有对方连接（1 对 1）。",
+    "remote.micOff": "🎙 开麦",
+    "remote.micOn": "🎙 麦克风已开",
+    "remote.micTitle": "开启 / 关闭麦克风（双向语音）",
+    "remote.micFailed": "无法打开麦克风：{err}",
+    "remote.controlRequest": "🖱 请求控制",
+    "remote.controlTitle": "请求对方允许你控制键鼠",
+    "remote.controlRequesting": "已请求控制，等待对方允许…",
+    "remote.controlGranted": "已获得控制权 · 按 Esc 释放",
+    "remote.controlDenied": "对方拒绝了控制请求",
+    "remote.controlDeniedByHost": "已拒绝对方的控制请求",
+    "remote.controlEnded": "控制已断开 · 对方仍在协助会话中",
+    "remote.controlScreenRequired": "远程控制需要共享整个屏幕；当前共享的是窗口 / 标签页，请切换到整屏共享后重试。",
+    "remote.controlRevoked": "对方已收回控制权",
+    "remote.controlReleased": "已释放控制",
+    "remote.controlBusy": "对方正在处理其他控制请求",
+    "remote.controlRequestTitle": "远程控制请求",
+    "remote.controlRequestBody": "对方请求控制这台电脑的键盘和鼠标。允许后对方可以操作你的电脑，请确认你信任对方。",
+    "remote.controlAllow": "允许控制",
+    "remote.controlDeny": "拒绝",
+    "remote.controlNativeUnavailable": "当前为浏览器模式，无法注入键鼠。请在被控端安装桌面端后再试。",
+    "remote.controlNativeHint": "浏览器模式只能看画面和通话；键鼠控制需要安装桌面端。",
+    "remote.hostControlling": "对方正在控制此电脑",
+    "remote.guestControlling": "你正在控制对方电脑",
+    "remote.revoke": "断开控制",
+    "remote.release": "释放控制",
+    "remote.hostAllowed": "已允许对方控制 · 按 Esc 断开",
+    "remote.nativeReady": "桌面端已就绪",
+    "remote.browserMode": "浏览器模式（仅观看 / 通话）",
+    "remote.controlRequestSent": "控制请求已发送",
   },
   en: {
     "app.title": "ScreenCopy · P2P screen sharing",
@@ -1246,6 +1394,67 @@ const I18N = {
     "cand.unknown": "Unknown",
     "demo.title": "ScreenCopy demo · room {code}",
     "demo.hint": "If you can see this line, the P2P link is working",
+    // ---------- remote assist (remote.ohtoai.top) ----------
+    "remote.appTitle": "ScreenCopy Remote Assist · 1:1 voice and remote control",
+    "remote.appDescription": "One-to-one remote assistance: screen, voice and input travel peer-to-peer; the server only handles signaling.",
+    "remote.brandSub": "Remote assist · 1:1 · P2P direct",
+    "remote.heroEyebrow": "One-to-one · Two-way voice · Control only with consent",
+    "remote.heroTitle1": "Remote assistance,",
+    "remote.heroTitle2": "see it and help fix it",
+    "remote.heroSub": "Share your screen and talk; the other side can control your keyboard and mouse only after you explicitly allow it. All media is peer-to-peer encrypted.",
+    "remote.shareTitle": "Share my screen and get help",
+    "remote.shareSub": "Create an assist link. The other side can watch and talk; mouse and keyboard need your approval every time.",
+    "remote.watchTitle": "Help someone",
+    "remote.watchSub": "Open the assist link you received, or enter the assist code. Once connected, you can request control.",
+    "remote.shareStart": "Start remote assist",
+    "remote.watchEnter": "Connect",
+    "remote.copy": "Copy assist link",
+    "remote.copyTitle": "Copy assist link",
+    "remote.copied": "Copied ✓",
+    "remote.restore": "Resume assist session ({room})",
+    "remote.nativeHint": "Install the desktop app on the controlled side to allow keyboard/mouse control. Screen sharing and two-way voice work in the browser alone.",
+    "remote.strip1": "1:1",
+    "remote.strip2": "Two-way voice",
+    "remote.strip3": "Keyboard & mouse",
+    "remote.strip4": "End-to-end encryption",
+    "remote.landingFoot": "ScreenCopy Remote Assist · Session ends cleanly · Media never touches the server",
+    "remote.waitingPeer": "Waiting for the other side… send them the assist link",
+    "remote.peerJoined": "The other side joined — establishing P2P…",
+    "remote.peerLeft": "The other side left the assist session",
+    "remote.sharing": "Assist session active · connected",
+    "remote.connected": "P2P connected · remote assist ready",
+    "remote.peerConnected": "👁 Connected",
+    "remote.peerWaiting": "👁 Waiting",
+    "remote.roomFull": "This assist session already has its one participant.",
+    "remote.micOff": "🎙 Unmute mic",
+    "remote.micOn": "🎙 Mic on",
+    "remote.micTitle": "Toggle microphone (two-way voice)",
+    "remote.micFailed": "Cannot open microphone: {err}",
+    "remote.controlRequest": "🖱 Request control",
+    "remote.controlTitle": "Ask the other side to let you control their keyboard and mouse",
+    "remote.controlRequesting": "Control requested — waiting for approval…",
+    "remote.controlGranted": "Control granted · press Esc to release",
+    "remote.controlDenied": "The other side denied the control request",
+    "remote.controlDeniedByHost": "Control request denied",
+    "remote.controlEnded": "Control disconnected · the other side is still in the session",
+    "remote.controlScreenRequired": "Remote control requires sharing an entire screen; the current share is a window/tab. Switch to full-screen sharing and try again.",
+    "remote.controlRevoked": "The other side revoked control",
+    "remote.controlReleased": "Control released",
+    "remote.controlBusy": "The other side is handling another request",
+    "remote.controlRequestTitle": "Remote control request",
+    "remote.controlRequestBody": "The other side is asking to control this computer's keyboard and mouse. Once allowed they can operate your computer — only approve someone you trust.",
+    "remote.controlAllow": "Allow control",
+    "remote.controlDeny": "Deny",
+    "remote.controlNativeUnavailable": "Browser mode cannot inject keyboard/mouse input. Install the desktop app on the controlled side and try again.",
+    "remote.controlNativeHint": "Browser mode supports viewing and voice only; keyboard/mouse control needs the desktop app.",
+    "remote.hostControlling": "The other side is controlling this computer",
+    "remote.guestControlling": "You are controlling the other computer",
+    "remote.revoke": "Disconnect control",
+    "remote.release": "Release control",
+    "remote.hostAllowed": "Control allowed · press Esc to disconnect",
+    "remote.nativeReady": "Desktop app ready",
+    "remote.browserMode": "Browser mode (view / voice only)",
+    "remote.controlRequestSent": "Control request sent",
   },
 };
 
@@ -1266,9 +1475,9 @@ function t(key, vars) {
 
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-  document.title = t("app.title");
+  document.title = t(isRemote ? "remote.appTitle" : "app.title");
   const desc = document.querySelector('meta[name="description"]');
-  if (desc) desc.setAttribute("content", t("app.description"));
+  if (desc) desc.setAttribute("content", t(isRemote ? "remote.appDescription" : "app.description"));
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
@@ -1296,6 +1505,9 @@ function applyLang() {
   updateVolumeUi();
   updateAutoBadge(autoState.bandwidthLimited);
   updateRestoreButton();
+  updateMicButton();
+  updateControlUi();
+  if (controlBannerKind) showControlBanner(controlBannerKind);
   if (lastRooms) renderRooms(lastRooms);
   renderTurnUsage(lastTurnUsage);
   updateRotateHint();
@@ -1304,6 +1516,8 @@ function applyLang() {
 // 动态文案的状态存储：切换语言时按当前状态重新渲染
 let lastStatus = null;
 function setStatusKey(key, vars, cls) {
+  // 协助模式下同一批状态提示自动换成 1 对 1 的措辞
+  if (isRemote && REMOTE_STATUS_KEYS[key]) key = REMOTE_STATUS_KEYS[key];
   lastStatus = { key, vars: vars || null };
   const b = $("sigBadge");
   b.textContent = t(key, vars);
@@ -1313,6 +1527,7 @@ function setStatusKey(key, vars, cls) {
 
 let lastError = null;
 function showErrorKey(key, vars) {
+  if (isRemote && REMOTE_STATUS_KEYS[key]) key = REMOTE_STATUS_KEYS[key];
   lastError = { key, vars: vars || null };
   $("errorText").textContent = t(key, vars);
   $("errorBox").classList.remove("hidden");
@@ -1364,7 +1579,7 @@ function loadTurnCreds() {
   }
   iceConfigPromise = (async () => {
     try {
-      const r = await fetch(`/turn-creds?room=${encodeURIComponent(room || "")}`, {
+      const r = await fetch(`/turn-creds?room=${encodeURIComponent(room || "")}${MODE_QS}`, {
         cache: "no-store",
         signal: AbortSignal.timeout(3000), // TURN 是可选兜底，不能拖慢协商
       });
@@ -1458,6 +1673,26 @@ let remoteAudioOn = false;     // guest：共享端当前是否在发真实音�
 let remoteAudioStateKnown = false; // 是否已收到 audio-state（否则按远端音轨是否存在兜底）
 let unmutedOnce = false;       // guest：本次观看是否已主动开过声音
 
+// ---------- 远程协助：双向语音 + 键鼠控制 ----------
+let micStream = null;              // 本端麦克风采集流（host/guest 通用）
+let micOn = false;
+let guestVoiceSender = null;       // guest：回传麦克风的 sender（共享端预建的 sendrecv audio m-line）
+let guestDataCtl = null;           // guest：控制协议可靠通道（host 预建）
+let guestDataInput = null;         // guest：鼠标移动不可靠通道
+let guestControlState = "idle";    // idle | requested | granted
+let remoteMedia = null;            // guest：聚合远端所有 track，避免多 m-line 互相覆盖 video.srcObject
+let hostDisplayInfo = null;        // host：原生端回报的屏幕几何信息
+let pendingControlPeer = null;     // host：等待本机确认的控制请求来自哪个 viewer
+let controlPeerId = null;          // host：当前被授权的 viewer id
+let controlGranted = false;
+let controlInputCount = 0;
+let controlInputWindow = 0;
+let controlBannerKind = null;      // "host" | "guest"
+const remoteVoiceEls = new Map();  // host：viewerId → 播放对方语音的 Audio 元素
+let controlMoveRaf = 0;
+let controlMovePending = null;
+let controlListenersOn = false;
+
 // 连接详情面板折叠状态
 let connCollapsed = false;
 try {
@@ -1480,8 +1715,588 @@ function probeWebrtc() {
   }
 }
 
-const MAX_VIEWERS = 8;   // 普通观看端上限（与 Worker 端保持一致）
+const MAX_VIEWERS = isRemote ? 1 : 8; // 与 Worker 端保持一致（协助模式严格 1 对 1）
 const peers = new Map(); // 共享端：viewerId → { pc, admin }
+
+// ---------- 远程协助：模式文案与控件 ----------
+
+// 远端 welcomed 消息里的 mode 必须和当前 origin 一致，防止把直播链接当协助、或反之。
+// （正常情况下 Worker 用 hostname 决定模式；这里只做客户端侧的一致性告警。）
+
+// 直播文案 → 协助文案的映射，让所有既有状态提示在协助模式自动换词
+const REMOTE_STATUS_KEYS = {
+  "stage.waitingViewers": "remote.waitingPeer",
+  "stage.viewerJoined": "remote.peerJoined",
+  "stage.viewerLeft": "remote.peerLeft",
+  "stage.sharing": "remote.sharing",
+  "stage.p2pConnectedViewers": "remote.connected",
+  "stage.roomFull": "remote.roomFull",
+  "stage.noViewer": "remote.peerWaiting",
+};
+
+function applyModeChrome() {
+  if (!isRemote) return;
+  document.body.classList.add("mode-remote");
+  const set = (id, key) => {
+    const el = $(id);
+    if (el) el.dataset.i18n = key;
+  };
+  set("brandSub", "remote.brandSub");
+  set("heroEyebrow", "remote.heroEyebrow");
+  set("heroTitle1", "remote.heroTitle1");
+  set("heroTitle2", "remote.heroTitle2");
+  set("heroSub", "remote.heroSub");
+  set("shareTitle", "remote.shareTitle");
+  set("shareSub", "remote.shareSub");
+  set("watchTitle", "remote.watchTitle");
+  set("watchSub", "remote.watchSub");
+  set("shareBtn", "remote.shareStart");
+  set("watchBtn", "remote.watchEnter");
+  set("copyBtn", "remote.copy");
+  $("copyBtn").dataset.i18nTitle = "remote.copyTitle";
+  set("strip1", "remote.strip1");
+  set("strip2", "remote.strip2");
+  set("strip3", "remote.strip3");
+  set("strip4", "remote.strip4");
+  set("stripWatch1", "remote.strip1");
+  set("stripWatch2", "remote.strip2");
+  set("stripWatch3", "remote.strip3");
+  set("stripWatch4", "remote.strip4");
+  set("landingFoot", "remote.landingFoot");
+  const nativeNote = $("remoteNativeNote");
+  if (nativeAvailable) {
+    nativeNote.classList.add("hidden"); // 桌面端可直接控制，无需提示
+  } else {
+    nativeNote.classList.remove("hidden");
+    nativeNote.dataset.i18n = "remote.controlNativeHint";
+  }
+  // 协助页不引导安装 PWA：远程会话需要一个稳定、可随时刷新的页面
+  $("installBtn").classList.add("hidden");
+}
+
+function updateMicButton() {
+  const b = $("micBtn");
+  if (!b) return;
+  let show = false;
+  if (isRemote && !closing) {
+    if (role === "host") show = !!localStream;
+    else if (role === "guest") show = !!guestVoiceSender;
+  }
+  b.classList.toggle("hidden", !show);
+  b.classList.toggle("on", micOn);
+  b.textContent = t(micOn ? "remote.micOn" : "remote.micOff");
+  b.title = t("remote.micTitle");
+}
+
+function micTrack() {
+  return (micStream && micStream.getAudioTracks()[0]) || null;
+}
+
+async function applyMicTrack(track) {
+  const next = track || getSilentTrack() || null;
+  if (role === "host") {
+    for (const p of peers.values()) {
+      if (!p.voiceSender) continue;
+      try { await p.voiceSender.replaceTrack(next); } catch {}
+    }
+  } else if (role === "guest" && guestVoiceSender) {
+    try { await guestVoiceSender.replaceTrack(next); } catch {}
+  }
+}
+
+async function stopMic() {
+  micOn = false;
+  await applyMicTrack(null);
+  if (micStream) {
+    for (const tr of micStream.getTracks()) { try { tr.stop(); } catch {} }
+    micStream = null;
+  }
+  updateMicButton();
+}
+
+async function toggleMic() {
+  if (!isRemote) return;
+  if (micOn) {
+    stopMic();
+    return;
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    micOn = true;
+    await applyMicTrack(micTrack());
+    updateMicButton();
+  } catch (err) {
+    micOn = false;
+    updateMicButton();
+    setStatusKey("remote.micFailed", { err: err.message || err.name }, "bad");
+  }
+}
+
+// ---------- 远程协助：共享端（被控端）控制授权 ----------
+
+function sendCtlTo(id, obj) {
+  const p = peers.get(id);
+  if (!p || !p.ctl || p.ctl.readyState !== "open") return false;
+  try { p.ctl.send(JSON.stringify(obj)); return true; } catch { return false; }
+}
+
+// 共享端播放控制端回传的语音（独立 Audio 元素，不影响本地屏幕预览）
+function playGuestVoice(id, track) {
+  if (!isRemote || !track) return;
+  let el = remoteVoiceEls.get(id);
+  if (!el) {
+    el = new Audio();
+    el.autoplay = true;
+    remoteVoiceEls.set(id, el);
+  }
+  el.srcObject = new MediaStream([track]);
+  el.play().catch(() => {});
+  track.addEventListener("ended", () => {
+    if (remoteVoiceEls.get(id) === el) {
+      el.pause();
+      el.srcObject = null;
+      remoteVoiceEls.delete(id);
+    }
+  }, { once: true });
+}
+
+function setupHostDataChannels(id, ctl, input) {
+  ctl.onopen = () => {
+    if (isRemote) setStatusKey("remote.connected", null, "ok");
+  };
+  ctl.onmessage = (ev) => handleHostControlMessage(id, ev.data);
+  input.onmessage = (ev) => handleHostControlInput(id, ev.data);
+  ctl.onclose = () => {
+    if (controlPeerId === id) revokeControl(false);
+  };
+}
+
+// getDisplayMedia 的 displaySurface 能区分整屏 / 窗口 / 标签页；旧浏览器取不到时不阻拦
+function hostSharesFullScreen() {
+  try {
+    const track = localStream && localStream.getVideoTracks && localStream.getVideoTracks()[0];
+    const surface = track && track.getSettings && track.getSettings().displaySurface;
+    return !surface || surface === "monitor";
+  } catch {
+    return true;
+  }
+}
+
+function handleHostControlMessage(id, raw) {
+  let msg;
+  try { msg = JSON.parse(raw); } catch { return; }
+  if (!msg || typeof msg.t !== "string") return;
+  if (msg.t === "control-request") {
+    // 浏览器被控端无法注入输入：直接拒绝并说明原因，不弹无意义的确认框
+    if (!nativeAvailable) {
+      sendCtlTo(id, { t: "control-deny", reason: "native-unavailable" });
+      setStatusKey("remote.controlNativeUnavailable", null, "bad");
+      return;
+    }
+    // 只共享窗口/标签页时，画面坐标与屏幕坐标不一致，注入会点错位置
+    if (!hostSharesFullScreen()) {
+      sendCtlTo(id, { t: "control-deny", reason: "full-screen-required" });
+      setStatusKey("remote.controlScreenRequired", null, "bad");
+      return;
+    }
+    if (controlPeerId && controlPeerId !== id) {
+      sendCtlTo(id, { t: "control-deny", reason: "busy" });
+      return;
+    }
+    if (controlGranted) { sendCtlTo(id, { t: "control-deny", reason: "busy" }); return; }
+    pendingControlPeer = id;
+    showControlRequest();
+  } else if (msg.t === "control-release") {
+    if (controlPeerId === id) revokeControl(false);
+  }
+}
+
+function showControlRequest() {
+  const hint = $("controlRequestHint");
+  const allow = $("controlAllowBtn");
+  if (nativeAvailable) {
+    hint.classList.add("hidden");
+    allow.classList.remove("hidden");
+  } else {
+    hint.textContent = t("remote.controlNativeHint");
+    hint.classList.remove("hidden");
+    allow.classList.add("hidden");
+  }
+  $("controlRequest").classList.remove("hidden");
+}
+
+function hideControlRequest() {
+  $("controlRequest").classList.add("hidden");
+}
+
+function showControlBanner(kind) {
+  controlBannerKind = kind;
+  const text = $("controlBannerText");
+  const btn = $("controlBannerBtn");
+  if (kind === "host") {
+    text.textContent = t("remote.hostControlling");
+    btn.textContent = t("remote.revoke");
+  } else {
+    text.textContent = t("remote.guestControlling");
+    btn.textContent = t("remote.release");
+  }
+  $("controlBanner").classList.remove("hidden");
+}
+
+function hideControlBanner() {
+  controlBannerKind = null;
+  $("controlBanner").classList.add("hidden");
+}
+
+function revokeControl(notify = true) {
+  if (controlGranted && controlPeerId && notify) sendCtlTo(controlPeerId, { t: "control-revoke" });
+  // 同步关闭原生端的注入开关：即使网页之后被篡改/伪造调用，原生端也会拒绝输入
+  if (role === "host" && nativeInvoke) nativeInvoke("revoke_control").catch(() => {});
+  controlGranted = false;
+  controlPeerId = null;
+  hideControlBanner();
+  if (pendingControlPeer) { pendingControlPeer = null; hideControlRequest(); }
+  if (role === "host") setStatusKey(countHumanPeers() ? "remote.controlEnded" : "remote.waitingPeer");
+}
+
+// 输入注入限流：正常鼠标 60Hz + 键盘，几百 events/s 已足够；防止恶意端刷爆原生调用
+function controlInputAllowed() {
+  const now = performance.now();
+  if (now - controlInputWindow > 1000) {
+    controlInputWindow = now;
+    controlInputCount = 0;
+  }
+  controlInputCount++;
+  return controlInputCount <= 400;
+}
+
+function clamp01(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+function handleHostControlInput(id, raw) {
+  if (!controlGranted || controlPeerId !== id || !nativeInvoke) return;
+  if (!controlInputAllowed()) return;
+  let msg;
+  try { msg = JSON.parse(raw); } catch { return; }
+  if (!msg || typeof msg.t !== "string") return;
+  const x = clamp01(msg.x), y = clamp01(msg.y);
+  let event = null;
+  if (msg.t === "m") {
+    event = { kind: "mouse_move", x, y };
+  } else if (msg.t === "mb") {
+    event = { kind: "mouse_button", x, y, button: Number(msg.b) | 0, down: !!msg.d };
+  } else if (msg.t === "w") {
+    event = { kind: "wheel", dx: Number(msg.dx) || 0, dy: Number(msg.dy) || 0 };
+  } else if (msg.t === "k" && !msg.r) {
+    event = {
+      kind: "key", down: !!msg.d,
+      code: String(msg.code || ""), key: String(msg.key || ""),
+      keyCode: Number(msg.kc) || 0,
+      ctrl: !!msg.ctrl, alt: !!msg.alt, shift: !!msg.shift, meta: !!msg.meta,
+    };
+  }
+  if (!event) return;
+  nativeInvoke("inject_input", { event }).catch(() => {});
+}
+
+// ---------- 远程协助：控制端（观看端）请求与输入采集 ----------
+
+function updateControlUi() {
+  const btn = $("controlBtn");
+  if (!btn) return;
+  const canRequest = isRemote && role === "guest" && guestDataCtl &&
+    guestDataCtl.readyState === "open" && guestControlState === "idle";
+  btn.classList.toggle("hidden", !canRequest);
+  btn.classList.toggle("controlling", guestControlState === "granted");
+  if (guestControlState === "requested") {
+    btn.classList.remove("hidden");
+    btn.disabled = true;
+    btn.textContent = t("remote.controlRequesting");
+  } else if (guestControlState === "granted") {
+    btn.classList.remove("hidden");
+    btn.disabled = true;
+    btn.textContent = t("remote.controlGranted");
+  } else {
+    btn.disabled = false;
+    btn.textContent = t("remote.controlRequest");
+  }
+}
+
+function setupGuestDataChannels(c) {
+  c.ondatachannel = (ev) => {
+    const ch = ev.channel;
+    if (ch.label === "ctl") {
+      guestDataCtl = ch;
+      ch.onopen = () => updateControlUi();
+      ch.onmessage = (e) => handleGuestControlMessage(e);
+      ch.onclose = () => {
+        guestDataCtl = null;
+        releaseGuestControl(false);
+        updateControlUi();
+      };
+    } else if (ch.label === "input") {
+      guestDataInput = ch;
+    }
+  };
+}
+
+function setupGuestVoice(c) {
+  guestVoiceSender = null;
+  if (!isRemote) return;
+  const audioTxs = c.getTransceivers().filter((tx) =>
+    (tx.receiver && tx.receiver.track && tx.receiver.track.kind === "audio") ||
+    (tx.sender && tx.sender.track && tx.sender.track.kind === "audio"),
+  );
+  // 共享端的 m-line 顺序固定为 video → 系统音频 → 语音；语音是最后一条 audio transceiver。
+  const voiceTx = audioTxs[audioTxs.length - 1] || null;
+  if (!voiceTx) { updateMicButton(); return; }
+  try { voiceTx.direction = "sendrecv"; } catch {}
+  // ICE 自愈换新 offer 时保持已开麦状态：优先沿用本端麦克风，否则挂静音轨占位
+  const initial = (micOn && micTrack()) || getSilentTrack();
+  if (initial) { try { voiceTx.sender.replaceTrack(initial); } catch {} }
+  guestVoiceSender = voiceTx.sender;
+  updateMicButton();
+}
+
+function handleGuestControlMessage(ev) {
+  let msg;
+  try { msg = JSON.parse(ev.data); } catch { return; }
+  if (!msg || typeof msg.t !== "string") return;
+  if (msg.t === "control-grant") {
+    guestControlState = "granted";
+    hidePassBox();
+    attachControlCapture();
+    showControlBanner("guest");
+    setStatusKey("remote.controlGranted", null, "ok");
+    updateControlUi();
+  } else if (msg.t === "control-deny") {
+    guestControlState = "idle";
+    const key = msg.reason === "busy" ? "remote.controlBusy"
+      : msg.reason === "native-unavailable" ? "remote.controlNativeUnavailable"
+      : msg.reason === "full-screen-required" ? "remote.controlScreenRequired"
+      : "remote.controlDenied";
+    setStatusKey(key, null, "bad");
+    updateControlUi();
+  } else if (msg.t === "control-revoke") {
+    releaseGuestControl(false);
+    setStatusKey("remote.controlRevoked", null, "bad");
+  } else if (msg.t === "display") {
+    hostDisplayInfo = {
+      width: Number(msg.width) || 0,
+      height: Number(msg.height) || 0,
+      scale: Number(msg.scale) || 1,
+    };
+  }
+}
+
+function requestGuestControl() {
+  if (guestControlState !== "idle" || !guestDataCtl || guestDataCtl.readyState !== "open") return;
+  guestControlState = "requested";
+  try { guestDataCtl.send(JSON.stringify({ t: "control-request" })); } catch {}
+  setStatusKey("remote.controlRequesting");
+  updateControlUi();
+}
+
+// 视频在 object-fit: contain 下会有黑边：先把指针位置映射到真实画面内容区，再归一化。
+function videoContentRect() {
+  const r = video.getBoundingClientRect();
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh || !r.width || !r.height) return null;
+  const scale = Math.min(r.width / vw, r.height / vh);
+  const w = vw * scale, h = vh * scale;
+  return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h };
+}
+
+function normalizedPointer(e) {
+  const c = videoContentRect();
+  if (!c) return null;
+  if (e.clientX < c.x || e.clientX > c.x + c.w || e.clientY < c.y || e.clientY > c.y + c.h) return null;
+  return { x: clamp01((e.clientX - c.x) / c.w), y: clamp01((e.clientY - c.y) / c.h) };
+}
+
+function sendInput(obj) {
+  if (guestDataInput && guestDataInput.readyState === "open") {
+    try { guestDataInput.send(JSON.stringify(obj)); } catch {}
+  }
+}
+
+function sendCtl(obj) {
+  if (guestDataCtl && guestDataCtl.readyState === "open") {
+    try { guestDataCtl.send(JSON.stringify(obj)); } catch {}
+  }
+}
+
+function flushControlMove() {
+  controlMoveRaf = 0;
+  if (!controlMovePending || guestControlState !== "granted") return;
+  sendInput({ t: "m", x: controlMovePending.x, y: controlMovePending.y });
+  controlMovePending = null;
+}
+
+function onControlPointerMove(e) {
+  if (guestControlState !== "granted") return;
+  const p = normalizedPointer(e);
+  if (!p) return;
+  controlMovePending = p;
+  if (!controlMoveRaf) controlMoveRaf = requestAnimationFrame(flushControlMove);
+}
+
+function onControlPointerDown(e) {
+  if (guestControlState !== "granted") return;
+  e.preventDefault();
+  try { video.focus({ preventScroll: true }); } catch {}
+  try { video.setPointerCapture(e.pointerId); } catch {}
+  const p = normalizedPointer(e);
+  if (p) sendCtl({ t: "mb", d: 1, b: e.button, x: p.x, y: p.y });
+}
+
+function onControlPointerUp(e) {
+  if (guestControlState !== "granted") return;
+  e.preventDefault();
+  try { video.releasePointerCapture(e.pointerId); } catch {}
+  const p = normalizedPointer(e);
+  if (p) sendCtl({ t: "mb", d: 0, b: e.button, x: p.x, y: p.y });
+}
+
+function onControlContextMenu(e) {
+  if (guestControlState === "granted") e.preventDefault();
+}
+
+function onControlWheel(e) {
+  if (guestControlState !== "granted") return;
+  e.preventDefault();
+  sendCtl({ t: "w", dx: e.deltaX, dy: e.deltaY });
+}
+
+function onControlKey(e) {
+  if (guestControlState !== "granted") return;
+  if (e.type === "keydown" && e.key === "Escape") {
+    e.preventDefault();
+    releaseGuestControl(true);
+    setStatusKey("remote.controlReleased", null, "ok");
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  sendCtl({
+    t: "k", d: e.type === "keydown" ? 1 : 0, code: e.code, key: e.key,
+    kc: e.keyCode, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
+    r: e.repeat ? 1 : 0,
+  });
+}
+
+function attachControlCapture() {
+  if (controlListenersOn) return;
+  controlListenersOn = true;
+  document.body.classList.add("controlling");
+  video.addEventListener("pointermove", onControlPointerMove);
+  video.addEventListener("pointerdown", onControlPointerDown);
+  video.addEventListener("pointerup", onControlPointerUp);
+  video.addEventListener("pointercancel", onControlPointerUp);
+  video.addEventListener("contextmenu", onControlContextMenu);
+  video.addEventListener("wheel", onControlWheel, { passive: false });
+  window.addEventListener("keydown", onControlKey, true);
+  window.addEventListener("keyup", onControlKey, true);
+  try { video.focus({ preventScroll: true }); } catch {}
+}
+
+function detachControlCapture() {
+  if (!controlListenersOn) return;
+  controlListenersOn = false;
+  document.body.classList.remove("controlling");
+  video.removeEventListener("pointermove", onControlPointerMove);
+  video.removeEventListener("pointerdown", onControlPointerDown);
+  video.removeEventListener("pointerup", onControlPointerUp);
+  video.removeEventListener("pointercancel", onControlPointerUp);
+  video.removeEventListener("contextmenu", onControlContextMenu);
+  video.removeEventListener("wheel", onControlWheel);
+  window.removeEventListener("keydown", onControlKey, true);
+  window.removeEventListener("keyup", onControlKey, true);
+  if (controlMoveRaf) { cancelAnimationFrame(controlMoveRaf); controlMoveRaf = 0; }
+  controlMovePending = null;
+}
+
+function releaseGuestControl(notify) {
+  if (guestControlState === "granted" && notify) sendCtl({ t: "control-release" });
+  guestControlState = "idle";
+  detachControlCapture();
+  hideControlBanner();
+  updateControlUi();
+}
+
+function resetGuestRemoteState() {
+  guestControlState = "idle";
+  detachControlCapture();
+  hideControlBanner();
+  hideControlRequest();
+  guestDataCtl = null;
+  guestDataInput = null;
+  guestVoiceSender = null;
+  remoteMedia = null;
+  updateControlUi();
+  updateMicButton();
+}
+
+// 被控端：允许 / 拒绝控制请求。允许时再经原生端确认一次（原生确认框不可被网页伪造）。
+$("controlAllowBtn").addEventListener("click", async () => {
+  const id = pendingControlPeer;
+  pendingControlPeer = null;
+  hideControlRequest();
+  if (!id) return;
+  if (!nativeInvoke) {
+    sendCtlTo(id, { t: "control-deny", reason: "native-unavailable" });
+    setStatusKey("remote.controlNativeUnavailable", null, "bad");
+    return;
+  }
+  let ok = false;
+  try { ok = (await nativeInvoke("request_control_permission")) === true; } catch {}
+  if (!ok) {
+    sendCtlTo(id, { t: "control-deny", reason: "denied" });
+    return;
+  }
+  controlGranted = true;
+  controlPeerId = id;
+  sendCtlTo(id, { t: "control-grant" });
+  showControlBanner("host");
+  setStatusKey("remote.hostAllowed", null, "ok");
+  try {
+    hostDisplayInfo = await nativeInvoke("display_info");
+    if (hostDisplayInfo) sendCtlTo(id, { t: "display", ...hostDisplayInfo });
+  } catch {}
+});
+
+$("controlDenyBtn").addEventListener("click", () => {
+  if (pendingControlPeer) sendCtlTo(pendingControlPeer, { t: "control-deny", reason: "denied" });
+  pendingControlPeer = null;
+  hideControlRequest();
+  setStatusKey("remote.controlDeniedByHost", null, "bad");
+});
+
+$("controlBannerBtn").addEventListener("click", () => {
+  if (controlBannerKind === "host" || role === "host") {
+    revokeControl(true);
+  } else {
+    releaseGuestControl(true);
+    setStatusKey("remote.controlReleased", null, "ok");
+  }
+});
+
+$("micBtn").addEventListener("click", toggleMic);
+$("controlBtn").addEventListener("click", requestGuestControl);
+
+// 被控端按 Esc 立即断开控制（原生端也会收到 revoke，后续输入不再注入）
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (role === "host" && controlGranted) {
+    e.preventDefault();
+    revokeControl(true);
+  }
+}, true);
 
 // ---------- 工具 ----------
 
@@ -1504,6 +2319,9 @@ function showStage() {
 
 function backToLanding() {
   closing = true;
+  if (isRemote && role === "guest" && guestControlState === "granted") {
+    try { releaseGuestControl(true); } catch {} // 离开前显式释放，别等对端收到 viewer-left
+  }
   const fromAdmin = cameFromAdmin && adminToken;
   if (document.fullscreenElement) {
     try { document.exitFullscreen().catch(() => {}); } catch {}
@@ -1535,6 +2353,12 @@ function backToLanding() {
   $("pipBtn").classList.add("hidden");
   $("recordBtn").classList.add("hidden");
   $("recordBtn").classList.remove("recording");
+  $("micBtn").classList.add("hidden");
+  $("controlBtn").classList.add("hidden");
+  $("controlBtn").disabled = false;
+  $("controlBanner").classList.add("hidden");
+  $("controlRequest").classList.add("hidden");
+  document.body.classList.remove("controlling");
   updateRecordLabel();
   if (fromAdmin) {
     // 管理员隐身观看结束 → 回到管理面板
@@ -1570,6 +2394,21 @@ function cleanup() {
   }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   if (mediaRecorder) stopRecording(); // 会话结束自动保存未停止的录制
+  if (isRemote) {
+    revokeControl(false);
+    resetGuestRemoteState();
+    stopMic();
+    pendingControlPeer = null;
+    hideControlRequest();
+    hideControlBanner();
+    $("micBtn").classList.add("hidden");
+    $("controlBtn").classList.add("hidden");
+  }
+  for (const el of remoteVoiceEls.values()) {
+    try { el.pause(); el.srcObject = null; } catch {}
+  }
+  remoteVoiceEls.clear();
+  remoteMedia = null;
   video.srcObject = null;
   video.muted = true;
   $("unmuteOverlay").classList.add("hidden");
@@ -1859,8 +2698,12 @@ function updateVolumeUi() {
   const group = $("volumeGroup");
   const overlay = $("unmuteOverlay");
   $("volumeRange").setAttribute("aria-label", t("stage.volume"));
-  const available = role === "guest" && remoteAudioOn && !!video.srcObject &&
-    !$("stage").classList.contains("hidden");
+  // 协助模式即使没有系统音频，也可能有对方语音：只要远端流带音轨就提供开启声音入口
+  const remoteAudioTracks = video.srcObject && video.srcObject.getAudioTracks
+    ? video.srcObject.getAudioTracks() : [];
+  const available = role === "guest" && !!video.srcObject &&
+    !$("stage").classList.contains("hidden") &&
+    (remoteAudioOn || (isRemote && remoteAudioTracks.length > 0));
   if (!available) {
     group.classList.add("hidden");
     overlay.classList.add("hidden");
@@ -1906,7 +2749,7 @@ function updateRestoreButton() {
   const btn = $("restoreBtn");
   if (!btn) return;
   if (!pendingHostRoom) { btn.classList.add("hidden"); return; }
-  btn.textContent = t("share.restore", { room: pendingHostRoom });
+  btn.textContent = t(isRemote ? "remote.restore" : "share.restore", { room: pendingHostRoom });
   btn.classList.remove("hidden");
 }
 
@@ -1914,6 +2757,7 @@ function updateRestoreButton() {
 // 只上传「有效帧」：过暗/纯色（黑屏、切源瞬间）直接跳过。封面仅管理员列表可见，
 // 不转发给观看端；房间失效后由目录自动清理。
 async function captureCover() {
+  if (isRemote) return; // 远程协助会话不上传任何画面缩略图
   if (role !== "host" || closing) return;
   if (!video.videoWidth || video.readyState < 2) return;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1948,6 +2792,8 @@ function wsConnect(onOpen) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const params = new URLSearchParams({ room, role: adminToken && role === "guest" ? "admin" : role });
   if (adminToken && role === "guest") params.set("token", adminToken);
+  // 本地开发：只有 localhost 允许用 query 参数模拟 remote origin
+  if (isRemote && IS_LOCAL_HOST) params.set("mode", "remote");
   const socket = new WebSocket(`${proto}://${location.host}/ws?` + params.toString());
   ws = socket;
   socket.onopen = () => { if (ws === socket) onOpen(); };
@@ -1982,6 +2828,12 @@ function send(obj) {
 function handleSignal(msg) {
   switch (msg.type) {
     case "welcome":
+      // 服务端按 hostname 决定模式；不一致说明页面与信令入口不匹配（链接串站/配置错误）
+      if (msg.mode && msg.mode !== MODE) {
+        showErrorKey("stage.signalError", { reason: "mode-mismatch" });
+        try { ws && ws.close(); } catch {}
+        return;
+      }
       if (role === "host") {
         // 进房第一件事：登记房间口令（null = 无口令）
         const savedPass = sessionStorage.getItem("sc_host_pass");
@@ -2084,7 +2936,7 @@ function updateViewerCount() {
   const b = $("viewerBadge");
   if (role !== "host") return;
   const n = countHumanPeers();
-  b.textContent = t("header.viewers", { n });
+  b.textContent = isRemote ? t(n ? "remote.peerConnected" : "remote.peerWaiting") : t("header.viewers", { n });
   b.classList.remove("hidden");
 }
 
@@ -2118,6 +2970,32 @@ async function createViewerPc(id, admin) {
     audioToggleSupported = false;
   }
   preferAv1Codecs(c); // 在 createOffer 之前设定编解码器优先级
+
+  // 远程协助：语音 m-line（双向）与两个 DataChannel 都在 offer 之前预建。
+  // - 语音：sendrecv + 静音轨占位，开麦后只 replaceTrack，不重新协商；
+  // - 控制：SCTP 随首次 offer 一次性协商，之后授权控制/扩展文件传输都不需要重协商。
+  //   ctl 走可靠有序（点击/按键/协议），input 走不可靠（鼠标移动，丢帧可接受）。
+  let voiceSender = null;
+  let voiceStream = null;
+  let ctlChannel = null;
+  let inputChannel = null;
+  if (isRemote) {
+    const voiceInitial = (micOn && micTrack()) || getSilentTrack();
+    voiceStream = new MediaStream();
+    if (voiceInitial) voiceStream.addTrack(voiceInitial);
+    const voiceTx = c.addTransceiver(voiceInitial || "audio", {
+      direction: "sendrecv",
+      streams: [voiceStream],
+    });
+    voiceSender = voiceTx.sender;
+    c.ontrack = (e) => {
+      // 共享端只会收到语音 m-line 的回传音频（系统音频是 sendonly），直接播放
+      if (e.track && e.track.kind === "audio") playGuestVoice(id, e.track);
+    };
+    ctlChannel = c.createDataChannel("ctl", { ordered: true });
+    inputChannel = c.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
+    setupHostDataChannels(id, ctlChannel, inputChannel);
+  }
   c.onicecandidate = (e) => {
     if (e.candidate) send({ type: "ice", to: id, candidate: e.candidate.toJSON() });
   };
@@ -2130,7 +3008,7 @@ async function createViewerPc(id, admin) {
       if (!admin) setStatusKey("stage.p2pConnectedViewers", { n: countHumanPeers() }, "ok");
     }
   };
-  peers.set(id, { pc: c, admin, audioSender });
+  peers.set(id, { pc: c, admin, audioSender, voiceSender, voiceStream, ctl: ctlChannel, input: inputChannel });
   updateViewerCount();
   applyQualityPreset(currentQuality); // 对所有连接（含新开）应用画质
   // 先同步当前系统音频状态（定向消息），再发 offer；观看端据此显示音量控件。
@@ -2144,6 +3022,13 @@ function destroyPeer(id) {
   const p = peers.get(id);
   if (!p) return;
   peers.delete(id);
+  if (controlPeerId === id) revokeControl(false);
+  if (pendingControlPeer === id) { pendingControlPeer = null; hideControlRequest(); }
+  const voiceEl = remoteVoiceEls.get(id);
+  if (voiceEl) {
+    try { voiceEl.pause(); voiceEl.srcObject = null; } catch {}
+    remoteVoiceEls.delete(id);
+  }
   try { p.pc.close(); } catch {}
   updateViewerCount();
   if (role === "host" && !p.admin) setStatusKey("stage.viewerLeft", { n: countHumanPeers() });
@@ -2191,7 +3076,12 @@ async function applyNewStream(newStream) {
 
   if (role === "host") {
     video.srcObject = newStream;
-    setTimeout(captureCover, 1200); // 换源后尽快更新管理员列表封面
+    if (!isRemote) setTimeout(captureCover, 1200); // 换源后尽快更新管理员列表封面
+  }
+  // 控制中切换到窗口/标签页会改变坐标空间：立即收回控制权，避免误点
+  if (isRemote && controlGranted && !hostSharesFullScreen()) {
+    revokeControl(true);
+    setStatusKey("remote.controlScreenRequired", null, "bad");
   }
 
   // 回收旧资源：先摘 ended 监听再 stop，避免误触 stopShare；演示模式的 Worker 一并回收
@@ -2276,6 +3166,8 @@ function showViewerButtons() {
   $("fsBtn").classList.remove("hidden");
   if (document.pictureInPictureEnabled) $("pipBtn").classList.remove("hidden");
   $("recordBtn").classList.remove("hidden");
+  updateMicButton();
+  updateControlUi();
 }
 
 // 全屏：桌面端让整个舞台（含工具栏/音量）进入全屏；iOS 交给系统播放器
@@ -2399,6 +3291,8 @@ function handleHostLeft() {
   waitingForHost = true;
   remoteAudioOn = false;
   remoteAudioStateKnown = false;
+  // 共享端只是暂时离开（多半是刷新）：保留麦克风开关状态，新 offer 到达后自动重新挂载
+  if (isRemote) resetGuestRemoteState();
   setStatusKey("stage.hostLeft", null, "bad");
   $("connPanel").classList.add("hidden");
   $("placeholder").classList.remove("hidden");
@@ -2412,6 +3306,7 @@ function handleHostStopped() {
   hostStoppedFlag = true;
   setStatusKey("stage.hostStopped", null, "bad");
   if (pc) { try { pc.close(); } catch {} pc = null; }
+  if (isRemote) { resetGuestRemoteState(); stopMic(); }
   video.srcObject = null;
   remoteAudioOn = false;
   remoteAudioStateKnown = false;
@@ -2516,6 +3411,7 @@ async function onRemoteSdp(msg) {
       // 音频状态由主机在 offer 前后单独发送的 audio-state 消息维护，避免过期 offer 覆盖
       statsPrev = null;
       if (pc) { try { pc.close(); } catch {} pc = null; } // 刷新竞态：用新连接替换旧连接
+      resetGuestRemoteState(); // 协助模式：旧的通道/控制会话随旧 PC 一起作废
       await loadTurnCreds(); // 口令已通过、收到 offer 后才取 TURN 凭证
       try {
         pc = newPeerConnection();
@@ -2523,8 +3419,14 @@ async function onRemoteSdp(msg) {
         showErrorKey("stage.pcUnsupported");
         return;
       }
+      // 远端可能有多条音频 m-line（系统音频 + 语音）。统一聚合到一条 MediaStream，
+      // 避免后到的 ontrack 覆盖 video.srcObject 丢掉先到的轨。
+      remoteMedia = new MediaStream();
       pc.ontrack = (e) => {
-        video.srcObject = e.streams[0];
+        if (remoteMedia && !remoteMedia.getTracks().some((tr) => tr.id === e.track.id)) {
+          remoteMedia.addTrack(e.track);
+        }
+        if (video.srcObject !== remoteMedia) video.srcObject = remoteMedia;
         video.play().catch(() => {}); // 静音起播，不会被自动播放策略拦截
         // 兼容旧版共享端（不发送 audio-state）：按远端是否存在音轨推断。
         // 不锁定 known，等后续 audio 轨的 ontrack 也能把状态补正。
@@ -2542,6 +3444,11 @@ async function onRemoteSdp(msg) {
         }
       };
       await pc.setRemoteDescription(msg.sdp);
+      if (isRemote) {
+        setupGuestVoice(pc);       // 找到语音 m-line，预先挂静音轨并设为 sendrecv
+        setupGuestDataChannels(pc); // host 预建的 ctl/input 通道
+        updateControlUi();
+      }
       preferAv1Codecs(pc); // answer 侧同样按 AV1 优先排列（在 createAnswer 之前）
       await pc.setLocalDescription(await pc.createAnswer());
       gatherAndSend(pc, (desc) => send({ type: "sdp", kind: "answer", sdp: desc }));
@@ -2584,7 +3491,7 @@ async function startShare(codeOverride) {
   role = "host";
   closing = false; // 同一标签页内停止后重新共享：清除上一次的挂断标记
   $("shareBtn").disabled = true;
-  const link = `${location.origin}/?room=${room}`;
+  const link = `${location.origin}/?room=${room}${MODE_QS}`;
   // 先在手势内创建静音轨（AudioContext 可能需要用户激活），供后续无重协商增删音频
   audioToggleSupported = !!getSilentTrack();
   // TURN 凭证在首个观看端连接时再取（此时房间已注册，Worker 会校验活跃房间）
@@ -2634,15 +3541,19 @@ async function startShare(codeOverride) {
   showStage();
   video.srcObject = localStream; // 本地预览
   $("placeholder").classList.add("hidden"); // 共享端直接展示本地预览
-  // 管理员列表封面：先拍一张，之后每 60 秒更新（黑屏/纯色帧自动跳过）
-  clearTimeout(coverFirstTimer);
-  clearInterval(coverTimer);
-  coverFirstTimer = setTimeout(captureCover, 3000);
-  coverTimer = setInterval(captureCover, 60000);
+  // 管理员列表封面：先拍一张，之后每 60 秒更新（黑屏/纯色帧自动跳过）。
+  // 远程协助会话不上传封面、也不进管理员目录。
+  if (!isRemote) {
+    clearTimeout(coverFirstTimer);
+    clearInterval(coverTimer);
+    coverFirstTimer = setTimeout(captureCover, 3000);
+    coverTimer = setInterval(captureCover, 60000);
+  }
   $("stopBtn").classList.remove("hidden");
   $("switchBtn").classList.remove("hidden");
   $("qualityLive").classList.remove("hidden");
   updateAudioButton();
+  updateMicButton();
   $("fsBtn").classList.remove("hidden");
   if (document.pictureInPictureEnabled) $("pipBtn").classList.remove("hidden");
   $("qualityLive").value = qualityMode;
@@ -2653,7 +3564,7 @@ async function startShare(codeOverride) {
   if (!statsTimer) statsTimer = setInterval(refreshStats, 2000);
   if (!autoTimer) autoTimer = setInterval(autoQualityTick, 2000);
   if (qualityMode === "auto") updateAutoBadge(false);
-  history.replaceState(null, "", "/?room=" + room);
+  history.replaceState(null, "", "/?room=" + room + MODE_QS);
   // 心跳：让目录中的房间保持"活跃"（管理员房间列表依赖它）
   hostPingTimer = setInterval(() => send({ type: "ping" }), 4 * 60 * 1000);
 
@@ -2753,6 +3664,7 @@ async function startWatch(code, opts = {}) {
   remoteAudioOn = false;
   remoteAudioStateKnown = false;
   unmutedOnce = false;
+  if (isRemote) { stopMic(); resetGuestRemoteState(); }
   video.muted = true; // 自动播放策略：先静音起播，有音频时由用户手势开启
   statsPrev = null;
   // 等收到 offer（口令已通过）后再取 TURN 凭证，避免未认证连接消耗额度
@@ -2762,7 +3674,7 @@ async function startWatch(code, opts = {}) {
   $("leaveBtn").classList.remove("hidden");
   showViewerButtons();
   updateVolumeUi();
-  history.replaceState(null, "", "/?room=" + room);
+  history.replaceState(null, "", "/?room=" + room + MODE_QS);
   setStatusKey("stage.joining");
   wsConnect(() => {});
 }
@@ -2902,8 +3814,8 @@ $("copyBtn").addEventListener("click", async () => {
   const link = $("copyBtn").dataset.link || location.href;
   try {
     await navigator.clipboard.writeText(link);
-    $("copyBtn").textContent = t("header.copied");
-    setTimeout(() => ($("copyBtn").textContent = t("header.copy")), 1500);
+    $("copyBtn").textContent = t(isRemote ? "remote.copied" : "header.copied");
+    setTimeout(() => ($("copyBtn").textContent = t(isRemote ? "remote.copy" : "header.copy")), 1500);
   } catch {
     window.prompt(t("stage.copyPrompt"), link);
   }
@@ -3199,6 +4111,7 @@ async function refreshTurnUsage() {
 let deferredInstallPrompt = null;
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault(); // 暂缓浏览器默认提示，改为页内「安装应用」按钮
+  if (isRemote) return; // 协助页不引导安装 PWA
   deferredInstallPrompt = e;
   $("installBtn").classList.remove("hidden");
 });
@@ -3223,7 +4136,8 @@ if (window.matchMedia("(display-mode: standalone)").matches || navigator.standal
   $("installBtn").classList.add("hidden");
 }
 // Service Worker 需要安全上下文（HTTPS 或 localhost）；注册失败不影响正常使用
-if ("serviceWorker" in navigator &&
+// 远程协助页不注册 Service Worker：避免缓存/离线外壳与敏感会话状态混在一起
+if (!isRemote && "serviceWorker" in navigator &&
     (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
@@ -3240,11 +4154,12 @@ if ("serviceWorker" in navigator &&
     $("compatNotice").classList.remove("hidden");
   }
   loadVolume();
+  applyModeChrome(); // 必须在 applyLang 之前：先把文案 key 换成 remote.*
   applyLang();
   if (p.get("demo") === "1") $("demoMode").checked = true;
   if (p.get("watch") === "1") $("roomInput").focus(); // PWA 快捷方式
   if (p.get("share") === "1") $("shareBtn").focus();
-  if (location.pathname === "/admin" || p.has("admin")) {
+  if (!isRemote && (location.pathname === "/admin" || p.has("admin"))) {
     showAdmin();
     return;
   }

@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Allow the ScreenCopy remote assist origin (and local dev) to call the native input bridge",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://remote.ohtoai.top",
+      "https://remote.ohtoai.top/*",
+      "http://localhost:8787",
+      "http://localhost:8787/*",
+      "http://127.0.0.1:8787",
+      "http://127.0.0.1:8787/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "allow-request-control-permission",
+    "allow-revoke-control",
+    "allow-display-info",
+    "allow-inject-input"
+  ]
+}

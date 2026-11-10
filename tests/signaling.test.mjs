@@ -125,9 +125,10 @@ function sqliteStorage() {
 // close 事件语义（与 worker.js 注释一致）：派发回调时 socket 仍在 getWebSockets
 // 列表里，回调完成后再移除
 class FakeCtx {
-  constructor(doInstance, storage) {
+  constructor(doInstance, storage, idName = "") {
     this._do = doInstance;
     this.storage = storage;
+    this.id = idName ? { name: idName } : undefined; // RoomDO 用实例名前缀判断 live / remote
     this.sockets = new Set();
   }
   acceptWebSocket(sock, tags = []) {
@@ -154,20 +155,30 @@ class FakeCtx {
 class Harness {
   constructor() {
     this.rooms = new Map();
-    this.dirCtx = new FakeCtx(null, sqliteStorage());
-    this.directory = new DirectoryDO(this.dirCtx, {});
-    this.dirCtx._do = this.directory;
+    this.dirs = new Map(); // 直播与协助使用独立目录实例（global / remote:global）
     this._env = {
       ADMIN_PASSWORD: "test-admin-pass",
       DIRECTORY: {
         idFromName: (n) => n,
-        get: () => ({ fetch: (url, init) => this.directory.fetch(new FakeRequest(url, init)) }),
+        get: (id) => ({ fetch: (url, init) => this.dirInstance(id).fetch(new FakeRequest(url, init)) }),
       },
     };
+    // 兼容旧测试：directory/dirCtx 指向直播目录单例
+    this.directory = this.dirInstance("global");
+    this.dirCtx = this.directory.ctx;
+  }
+  dirInstance(name = "global") {
+    if (!this.dirs.has(name)) {
+      const ctx = new FakeCtx(null, sqliteStorage());
+      const inst = new DirectoryDO(ctx, {});
+      ctx._do = inst;
+      this.dirs.set(name, inst);
+    }
+    return this.dirs.get(name);
   }
   room(name) {
     if (!this.rooms.has(name)) {
-      const ctx = new FakeCtx(null, new FakeStorage());
+      const ctx = new FakeCtx(null, new FakeStorage(), name);
       const inst = new RoomDO(ctx, this._env);
       ctx._do = inst;
       this.rooms.set(name, inst);
@@ -175,9 +186,9 @@ class Harness {
     return this.rooms.get(name);
   }
   env() { return this._env; }
-  async dirFetch(path, body) {
+  async dirFetch(path, body, name = "global") {
     const init = body ? { method: "POST", body: JSON.stringify(body) } : {};
-    const res = await this.directory.fetch(new FakeRequest(`https://directory.internal${path}`, init));
+    const res = await this.dirInstance(name).fetch(new FakeRequest(`https://directory.internal${path}`, init));
     return res.json();
   }
 }
@@ -191,7 +202,8 @@ async function connect(h, room, role, opts = {}) {
   if (role) url += `&role=${encodeURIComponent(role)}`;
   if (opts.token) url += `&token=${encodeURIComponent(opts.token)}`;
   const req = new FakeRequest(url, { headers: { Upgrade: "websocket" } });
-  const res = await h.room(room).fetch(req);
+  // 生产环境由 Worker 以 `${mode}:${room}` 作为 DO 实例名；测试可直接指定。
+  const res = await h.room(opts.doName || room).fetch(req);
   if (res.status !== 101) return { status: res.status };
   const server = res.webSocket.peer;
   if (role === "host" && !opts.deferPass) {
@@ -562,6 +574,65 @@ test("目录 DO：alarm 定时 GC 清理失效房间", async () => {
   }
 });
 
+// ---------- 远程协助模式（remote.ohtoai.top） ----------
+
+test("远程协助：1 对 1 容量、独立目录、拒绝管理员隐身", async () => {
+  const h = new Harness();
+  const host = await connect(h, "assist", "host", { doName: "remote:assist" });
+  const welcome = msgs(host.client)[0];
+  assert.equal(welcome.mode, "remote");
+  assert.equal(welcome.max, 1);
+
+  const g = await connect(h, "assist", "guest", { doName: "remote:assist" });
+  assert.equal(ofType(g.client, "host-ready").length, 1);
+  assert.equal(ofType(host.client, "viewer-joined").length, 1);
+
+  const second = await connect(h, "assist", "guest", { doName: "remote:assist" });
+  assert.deepEqual(msgs(second.client), [{ type: "error", reason: "room-full", max: 1 }]);
+  assert.deepEqual(second.client.closeFrames, [{ code: 4003, reason: "room full" }]);
+
+  // 协助会话只登记在 remote:global，不进入管理台使用的直播目录
+  assert.equal((await h.dirFetch("/list")).rooms.length, 0);
+  const remoteList = await h.dirFetch("/list", null, "remote:global");
+  assert.equal(remoteList.rooms.length, 1);
+  assert.equal(remoteList.rooms[0].code, "assist");
+
+  // 即使持有合法管理员令牌，也不能隐身进入协助房间
+  const admin = await connect(h, "assist", "admin", {
+    doName: "remote:assist",
+    token: await adminToken("test-admin-pass"),
+  });
+  assert.equal(admin.status, 403);
+});
+
+test("远程协助：封面帧被忽略，且不同步到直播目录", async () => {
+  const h = new Harness();
+  const tinyJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+  const host = await connect(h, "assist-cover", "host", { doName: "remote:assist-cover" });
+  await send(host.server, { type: "cover", data: tinyJpeg });
+
+  const remoteList = await h.dirFetch("/list", null, "remote:global");
+  assert.equal(remoteList.rooms[0].cover ?? null, null);
+  assert.equal((await h.dirFetch("/list")).rooms.length, 0);
+});
+
+test("远程协助：同一房间码在 live / remote 下是不同 DO，互不串线", async () => {
+  const h = new Harness();
+  const liveHost = await connect(h, "same-code", "host");
+  assert.equal(msgs(liveHost.client)[0].mode, "live");
+
+  const remoteHost = await connect(h, "same-code", "host", { doName: "remote:same-code" });
+  assert.equal(msgs(remoteHost.client)[0].mode, "remote");
+  assert.equal(msgs(remoteHost.client)[0].max, 1);
+  assert.notEqual(h.room("same-code"), h.room("remote:same-code"));
+
+  // live 端仍可满 8 人；remote 房间不受影响且上限为 1
+  const liveGuest = await connect(h, "same-code", "guest");
+  assert.equal(ofType(liveGuest.client, "host-ready").length, 1);
+  const remoteGuest = await connect(h, "same-code", "guest", { doName: "remote:same-code" });
+  assert.equal(ofType(remoteGuest.client, "host-ready").length, 1);
+});
+
 // ---------- Worker 入口 ----------
 
 test("Worker 入口：/ws 房间码校验、admin 登录限流、/admin/rooms 鉴权", async () => {
@@ -618,6 +689,28 @@ test("Worker 入口：TURN 凭证在未配置时返回 enabled:false", async () 
   const h = new Harness();
   const res = await worker.fetch(new FakeRequest("https://worker.local/turn-creds?room=abcdef"), h.env());
   assert.deepEqual(await res.json(), { enabled: false });
+});
+
+test("Worker 入口：remote 域名使用独立 DO 且 /admin/* 一律 404", async () => {
+  const h = new Harness();
+  const env = {
+    ...h.env(),
+    ROOM: { idFromName: (n) => n, get: (id) => ({ fetch: (req) => h.room(id).fetch(req) }) },
+  };
+  for (const path of ["/admin", "/admin/login", "/admin/rooms", "/admin/turn-usage"]) {
+    const res = await worker.fetch(new FakeRequest("https://remote.ohtoai.top" + path), env);
+    assert.equal(res.status, 404);
+  }
+
+  const res = await worker.fetch(
+    new FakeRequest("https://remote.ohtoai.top/ws?room=assist-code", { headers: { Upgrade: "websocket" } }),
+    env,
+  );
+  assert.equal(res.status, 101);
+  const welcome = JSON.parse(res.webSocket.messages[0]);
+  assert.equal(welcome.mode, "remote");
+  assert.equal(welcome.max, 1);
+  assert.ok(h.rooms.has("remote:assist-code")); // DO 实例名带模式前缀
 });
 
 // ---------- PWA 图标 ----------

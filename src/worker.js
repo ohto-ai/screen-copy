@@ -8,6 +8,14 @@
  *  4. /admin/* —— 管理员：口令换令牌、房间列表（DirectoryDO）、TURN 用量（Cloudflare GraphQL）
  *  5. /icon-*.png —— 运行时生成的 PWA 图标（无需在仓库里提交二进制文件）
  *
+ * 双模式（同仓库、同 Worker、一次部署，两个自定义域名 / 两个独立 origin）：
+ *   live.ohtoai.top   mode=live：单向直播，1 host + 最多 8 个观看端，只在管理目录可见
+ *   remote.ohtoai.top mode=remote：1 对 1 远程协助，双向语音 + 键鼠控制（控制走 DataChannel）
+ * 模式由 hostname 决定（本地开发仅 localhost 可用 ?mode=remote 模拟），并体现在：
+ *  - RoomDO 实例名前缀：live:CODE / remote:CODE，同一房间码在两种模式下互不相通；
+ *  - 独立 DirectoryDO 实例：global（管理员列表）/ remote:global（协助会话不出现在管理台、不上传封面）；
+ *  - remote 模式容量 1、无管理员隐身、/admin/* 直接 404。
+ *
  * 信令消息协议（JSON）：
  *  服务端 → host：
  *    {type:"welcome", role:"host"}                 连接成功
@@ -26,7 +34,34 @@
  */
 
 const MAX_VIEWERS = 8;         // 普通观看端上限（管理员隐身观看不计入）
+const MAX_REMOTE_VIEWERS = 1;  // 远程协助：同一时刻只允许一个控制端
 const ADMIN_TOKEN_TTL = 3600;  // 管理员令牌有效期（秒）
+
+// 远程协助独立域名。其余自定义域名 / workers.dev 均视为直播模式。
+const REMOTE_HOST = "remote.ohtoai.top";
+
+function normalizeHost(hostname) {
+  return String(hostname || "").toLowerCase().replace(/\.$/, ""); // 容忍 FQDN 末尾的点
+}
+
+function isLocalHost(hostname) {
+  const h = normalizeHost(hostname);
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+// 请求模式：以 origin 为准，客户端不可在正式域名上用 query 参数切换。
+// 本地开发允许 localhost?mode=remote，便于在一个 `npm run dev` 里测试两种模式。
+function requestMode(request) {
+  const url = new URL(request.url);
+  const host = normalizeHost(url.hostname);
+  if (host === REMOTE_HOST) return "remote";
+  if (isLocalHost(host) && url.searchParams.get("mode") === "remote") return "remote";
+  return "live";
+}
+
+function directoryName(mode) {
+  return mode === "remote" ? "remote:global" : "global";
+}
 
 function b64(buf) {
   let s = "";
@@ -74,6 +109,9 @@ export class RoomDO {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    // DO 实例名由 Worker 以 `${mode}:${room}` 生成；同一房间码在两种模式下互不相通。
+    // 测试桩没有 ctx.id 时按 live 处理。
+    this.mode = String(ctx.id?.name || "").startsWith("remote:") ? "remote" : "live";
     this.passAttempts = new Map(); // 每连接的口令错误计数（内存级，够用）
     this.hostAwaitPass = false;    // host 已连接但尚未登记口令：此窗口内的观看端暂缓通告
   }
@@ -89,10 +127,12 @@ export class RoomDO {
     const room = url.searchParams.get("room") || "";
     await this.ctx.storage.put("code", room); // hibernation 唤醒后目录调用仍能拿到房间码
 
-    // 管理员：先验令牌，通过后视为带 admin 标记的观看端
+    // 管理员：先验令牌，通过后视为带 admin 标记的观看端。
+    // 远程协助涉及敏感屏幕与键鼠权限，远程房间拒绝任何隐身旁观。
     let isAdmin = false;
     let role = roleParam;
     if (roleParam === "admin") {
+      if (this.mode === "remote") return new Response("forbidden", { status: 403 });
       if (!(await verifyAdminToken(this.env, url.searchParams.get("token") || ""))) {
         return new Response("forbidden", { status: 403 });
       }
@@ -109,13 +149,14 @@ export class RoomDO {
       }
     }
 
-    // 普通观看端容量检查（admin 不计入）
+    // 普通观看端容量检查（admin 不计入）；远程协助严格 1 对 1
     if (roleParam === "guest") {
+      const max = this.mode === "remote" ? MAX_REMOTE_VIEWERS : MAX_VIEWERS;
       const used = this.ctx.getWebSockets("guest").length - this.ctx.getWebSockets("admin").length;
-      if (used >= MAX_VIEWERS) {
+      if (used >= max) {
         const rej = new WebSocketPair();
         this.ctx.acceptWebSocket(rej[1], ["rejected"]);
-        rej[1].send(JSON.stringify({ type: "error", reason: "room-full", max: MAX_VIEWERS }));
+        rej[1].send(JSON.stringify({ type: "error", reason: "room-full", max }));
         rej[1].close(4003, "room full");
         return new Response(null, { status: 101, webSocket: rej[0] });
       }
@@ -134,6 +175,8 @@ export class RoomDO {
       id,
       admin: isAdmin,
       needPass: role !== "host" && !isAdmin && !!passHash,
+      mode: this.mode,
+      max: this.mode === "remote" ? MAX_REMOTE_VIEWERS : MAX_VIEWERS,
     }));
 
     const hosts = this.ctx.getWebSockets("host");
@@ -310,7 +353,9 @@ export class RoomDO {
     }
 
     if (msg.type === "cover") {
-      // 共享端上传的管理员列表封面（320×180 JPEG data URL）；只接受受限格式与大小
+      // 共享端上传的管理员列表封面（320×180 JPEG data URL）；只接受受限格式与大小。
+      // 远程协助会话属于隐私场景：不接受封面，也不进管理员目录。
+      if (this.mode === "remote") return;
       if (!this.isHost(ws)) return;
       const data = typeof msg.data === "string" ? msg.data : "";
       if (data.length > 80_000 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data)) return;
@@ -372,9 +417,9 @@ export class RoomDO {
     return (await this.ctx.storage.get("code")) || "";
   }
 
-  // 目录（全局 DirectoryDO 单例）；内部调用，失败静默
+  // 目录（DirectoryDO 单例）；直播与协助使用独立实例，协助会话不会出现在管理员房间列表。
   dir(action, body) {
-    const stub = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("global"));
+    const stub = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(directoryName(this.mode)));
     return stub.fetch(`https://directory.internal/${action}`, {
       method: "POST",
       body: JSON.stringify(body || {}),
@@ -763,6 +808,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const ip = request.headers.get("cf-connecting-ip") || "local";
+    const mode = requestMode(request);
+
+    // 管理面板只属于直播域名；远程协助 origin 上完全不暴露管理入口
+    if (mode === "remote" && url.pathname.startsWith("/admin")) {
+      return new Response("not found", { status: 404 });
+    }
 
     // 管理员登录：口令 → 短时令牌
     if (url.pathname === "/admin/login" && request.method === "POST") {
@@ -864,7 +915,7 @@ export default {
         return Response.json({ enabled: false, reason: "bad-room" }, noStore);
       }
       try {
-        const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName("global"));
+        const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName(directoryName(mode)));
         const check = await dir.fetch("https://directory.internal/exists", {
           method: "POST",
           body: JSON.stringify({ code: room }),
@@ -885,7 +936,11 @@ export default {
           {
             method: "POST",
             headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
-            body: JSON.stringify({ ttl: 6 * 3600, customIdentifier: `room:${room}` }),
+            body: JSON.stringify({
+              ttl: 6 * 3600,
+              // 直播保持原有的 room:<code> 便于沿用旧统计；协助单独打标
+              customIdentifier: mode === "remote" ? `remote:room:${room}` : `room:${room}`,
+            }),
             signal: AbortSignal.timeout(8000),
           },
         );
@@ -904,13 +959,13 @@ export default {
       }
     }
 
-    // 信令入口
+    // 信令入口：DO 实例名带模式前缀，直播与协助的房间码互不相通
     if (url.pathname === "/ws") {
       const room = url.searchParams.get("room") || "";
       if (!/^[A-Za-z0-9_-]{4,32}$/.test(room)) {
         return new Response("invalid room code", { status: 400 });
       }
-      const id = env.ROOM.idFromName(room);
+      const id = env.ROOM.idFromName(`${mode}:${room}`);
       return env.ROOM.get(id).fetch(request);
     }
 
