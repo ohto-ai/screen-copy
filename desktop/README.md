@@ -92,3 +92,7 @@ desktop/src-tauri/target/release/bundle/nsis/ScreenCopy Remote Agent_0.1.0_x64-s
 - 桌面端信任 `remote.ohtoai.top` 这个 origin；请确保该域名/Cloudflare 账号的
   控制权安全，不要把它指向不受控的内容。
 - CI 目前只跑 Web 侧测试，还未加入 Rust/Tauri 构建。
+- Dependabot 报 `glib < 0.20` 的迭代器 soundness 公告（R-UST-001 类）：该 crate
+  是 Tauri 2.x 在 **Linux/GTK** 目标下的依赖（gtk-rs 0.18 栈），Windows 构建
+  （本项目唯一发布目标）不编译这部分代码；2.x 内无法升级，等 Tauri 上游切换
+  gtk-rs 0.20 后 `cargo update` 即可消除。
