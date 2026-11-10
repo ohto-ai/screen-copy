@@ -109,7 +109,9 @@ screen_copy/
 3. **被控端确认**：网页弹窗 + 操作系统原生确认框（30 分钟有效）。允许后控制端可操作键鼠；按 `Esc` 或点「断开控制」立即收回
 4. **浏览器模式**：被控端不安装桌面端也能共享屏幕和双向语音，但无法接受键鼠注入；控制端始终只需浏览器
 5. 协助会话**不会**出现在管理员房间列表、不上传封面、不允许管理员隐身加入
-6. **桌面端**（Windows）：源码与构建方法见 [`desktop/README.md`](desktop/README.md)，可生成 MSI / NSIS 安装包；已在 Windows 上实测通过完整控制链路
+6. **共享端鉴权**：首次共享时浏览器生成 host 密钥并按房间码保存在本机，之后所有
+   `role=host` 的信令连接必须出示（直播与协助均生效），防止知道房间码的人顶替共享端
+7. **桌面端**（Windows）：源码与构建方法见 [`desktop/README.md`](desktop/README.md)，可生成 MSI / NSIS 安装包；已在 Windows 上实测通过完整控制链路
 
 > 键鼠控制的原生能力在 `desktop/`（Tauri + Windows SendInput）。控制事件走该会话已有的
 > DataChannel（可靠通道传点击/按键，不可靠通道传鼠标移动），不经过信令服务器。
@@ -211,6 +213,8 @@ Worker Secret，不下发浏览器），客户端凭此连接 `turn.cloudflare.c
 - **双模式隔离**：Worker 按 hostname 决定 `live` / `remote`，DO 实例名带
   `${mode}:${room}` 前缀，目录用 `global` / `remote:global` 两个实例；协助会话
   不进管理员列表、不接收封面、容量固定 1，`/admin/*` 在协助域名直接 404。
+- **共享端鉴权**：`role=host` 连接须出示与房间绑定的 host 密钥（客户端生成、
+  localStorage 按房间码持久化），不匹配返回 `host-auth-failed` 并断开(4006)。
 - **远程协助数据面**：每条连接在首次 offer 前预建 `ctl`（可靠有序）与
   `input`（不可靠、零重传）两个 DataChannel；控制授权、鼠标/键盘事件都走这里，
   不经过信令服务器，也不需要重新协商。

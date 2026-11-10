@@ -16,6 +16,10 @@
  *  - 独立 DirectoryDO 实例：global（管理员列表）/ remote:global（协助会话不出现在管理台、不上传封面）；
  *  - remote 模式容量 1、无管理员隐身、/admin/* 直接 404。
  *
+ * host 鉴权：role=host 的连接必须出示与房间绑定的 host secret（`?hs=`，客户端
+ * 生成并按房间码持久化；首连绑定，之后不匹配一律 error:host-auth-failed +
+ * close(4006)。防止知道房间码的人顶替共享端。
+ *
  * 信令消息协议（JSON）：
  *  服务端 → host：
  *    {type:"welcome", role:"host"}                 连接成功
@@ -30,7 +34,7 @@
  *    guest → {type:"sdp"|"ice"|"bye"}                       DO 盖上 from:id 后转给 host
  *    host → {type:"cover", data}                            管理员列表封面帧，只存入目录，不转发
  *    {type:"ping"}                                          心跳（host），仅刷新目录活跃时间，不转发
- *  错误：{type:"error", reason:"room-full"|"role-taken"}；admin 鉴权失败直接 HTTP 403
+ *  错误：{type:"error", reason:"room-full"|"role-taken"|"host-auth-failed"}；admin 鉴权失败直接 HTTP 403
  */
 
 const MAX_VIEWERS = 8;         // 普通观看端上限（管理员隐身观看不计入）
@@ -140,6 +144,31 @@ export class RoomDO {
       role = "guest";
     }
 
+    // host 鉴权：首连绑定 host secret（客户端生成、localStorage 按房间码持久化），
+    // 之后所有 host 连接必须出示 `hs` 参数。防止任何知道房间码的人以 role=host
+    // 顶替共享端（直播里捣乱；协助模式更可借此截获控制端输入/语音）。
+    // 必须在踢旧 host 之前完成：鉴权失败不得影响在座的共享端。
+    let bindSecret = null;
+    if (role === "host") {
+      const provided = url.searchParams.get("hs") || "";
+      const storedHash = await this.ctx.storage.get("hostSecretHash");
+      if (storedHash) {
+        if (!provided || (await sha256Hex(provided + "|" + room)) !== storedHash) {
+          const rej = new WebSocketPair();
+          this.ctx.acceptWebSocket(rej[1], ["rejected"]);
+          rej[1].send(JSON.stringify({ type: "error", reason: "host-auth-failed" }));
+          rej[1].close(4006, "host auth failed");
+          return new Response(null, { status: 101, webSocket: rej[0] });
+        }
+      } else if (provided) {
+        await this.ctx.storage.put("hostSecretHash", await sha256Hex(provided + "|" + room));
+      } else {
+        // 客户端无法本地持久化时由服务端代生成，经 welcome.hostSecret 下发
+        bindSecret = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+        await this.ctx.storage.put("hostSecretHash", await sha256Hex(bindSecret + "|" + room));
+      }
+    }
+
     // host 重连：顶掉旧连接（页面刷新场景）。
     // hadHostBefore 记录连接前是否已有 host：刷新顶替为 true，全新的 host 会话为 false。
     const hadHostBefore = role === "host" && this.ctx.getWebSockets("host").length > 0;
@@ -177,6 +206,7 @@ export class RoomDO {
       needPass: role !== "host" && !isAdmin && !!passHash,
       mode: this.mode,
       max: this.mode === "remote" ? MAX_REMOTE_VIEWERS : MAX_VIEWERS,
+      hostSecret: bindSecret ?? undefined, // 仅服务端代生成时下发；JSON.stringify 会丢弃 undefined
     }));
 
     const hosts = this.ctx.getWebSockets("host");

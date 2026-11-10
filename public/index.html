@@ -1126,6 +1126,7 @@ const I18N = {
     "stage.roleTaken": "该房间此角色已被占用。请返回后重试。",
     "stage.signalError": "信令错误：{reason}",
     "stage.signalingLost": "与信令服务器的连接已断开。",
+    "stage.hostAuthFailed": "共享端鉴权失败：该房间码已绑定其他浏览器的 host 密钥，请更换房间码重新开始。",
     "stage.signalingReconnect": "信令连接中断，正在重连…",
     "stage.joining": "正在进入房间…",
     "stage.networkRetry": "网络波动，正在尝试重连…",
@@ -1219,9 +1220,7 @@ const I18N = {
     "remote.revoke": "断开控制",
     "remote.release": "释放控制",
     "remote.hostAllowed": "已允许对方控制 · 按 Esc 断开",
-    "remote.nativeReady": "桌面端已就绪",
-    "remote.browserMode": "浏览器模式（仅观看 / 通话）",
-    "remote.controlRequestSent": "控制请求已发送",
+    "remote.controlExpired": "控制授权已到期（30 分钟），对方需重新请求",
   },
   en: {
     "app.title": "ScreenCopy · P2P screen sharing",
@@ -1359,6 +1358,7 @@ const I18N = {
     "stage.roleTaken": "That role is already taken in this room. Go back and retry.",
     "stage.signalError": "Signaling error: {reason}",
     "stage.signalingLost": "Disconnected from the signaling server.",
+    "stage.hostAuthFailed": "Host auth failed: this room code is already bound to another browser's host key. Start over with a new room code.",
     "stage.signalingReconnect": "Signaling lost, reconnecting…",
     "stage.joining": "Joining room…",
     "stage.networkRetry": "Network hiccup, reconnecting…",
@@ -1452,9 +1452,7 @@ const I18N = {
     "remote.revoke": "Disconnect control",
     "remote.release": "Release control",
     "remote.hostAllowed": "Control allowed · press Esc to disconnect",
-    "remote.nativeReady": "Desktop app ready",
-    "remote.browserMode": "Browser mode (view / voice only)",
-    "remote.controlRequestSent": "Control request sent",
+    "remote.controlExpired": "Control authorization expired (30 min) — the peer must request again",
   },
 };
 
@@ -1651,6 +1649,7 @@ let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
 let adminToken = null;       // 管理员令牌（登录后获得）
 let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
 let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
+let hostSecret = null;       // 共享端：房间 host 密钥（localStorage 按房间码持久化，Worker 校验）
 let mediaRecorder = null;    // 观看端录制
 let recordChunks = [];
 let recordTimer = null;
@@ -1692,6 +1691,8 @@ const remoteVoiceEls = new Map();  // host：viewerId → 播放对方语音的 
 let controlMoveRaf = 0;
 let controlMovePending = null;
 let controlListenersOn = false;
+const CONTROL_TTL_MS = 30 * 60 * 1000; // 与原生端 lib.rs 的 CONTROL_TTL_MS 保持一致
+let controlExpiryTimer = 0;            // 原生 30 分钟窗口到期时同步收回网页侧状态
 
 // 连接详情面板折叠状态
 let connCollapsed = false;
@@ -1731,7 +1732,6 @@ const REMOTE_STATUS_KEYS = {
   "stage.sharing": "remote.sharing",
   "stage.p2pConnectedViewers": "remote.connected",
   "stage.roomFull": "remote.roomFull",
-  "stage.noViewer": "remote.peerWaiting",
 };
 
 function applyModeChrome() {
@@ -1950,10 +1950,25 @@ function hideControlBanner() {
   $("controlBanner").classList.add("hidden");
 }
 
+// 原生授权 30 分钟到期时，网页侧状态也要跟着收回：否则横幅仍显示"对方正在控制"、
+// 输入事件继续转发进已失效的原生窗口，两端 UI 与真实授权状态静默脱节
+function scheduleControlExpiry() {
+  clearTimeout(controlExpiryTimer);
+  controlExpiryTimer = setTimeout(() => {
+    controlExpiryTimer = 0;
+    if (controlGranted) {
+      revokeControl(false);
+      setStatusKey("remote.controlExpired", null, "bad");
+    }
+  }, CONTROL_TTL_MS);
+}
+
 function revokeControl(notify = true) {
   if (controlGranted && controlPeerId && notify) sendCtlTo(controlPeerId, { t: "control-revoke" });
   // 同步关闭原生端的注入开关：即使网页之后被篡改/伪造调用，原生端也会拒绝输入
   if (role === "host" && nativeInvoke) nativeInvoke("revoke_control").catch(() => {});
+  clearTimeout(controlExpiryTimer);
+  controlExpiryTimer = 0;
   controlGranted = false;
   controlPeerId = null;
   hideControlBanner();
@@ -2068,6 +2083,8 @@ function handleGuestControlMessage(ev) {
   try { msg = JSON.parse(ev.data); } catch { return; }
   if (!msg || typeof msg.t !== "string") return;
   if (msg.t === "control-grant") {
+    // 只接受对本端请求的授权：恶意对端凭空发 grant 不得开启键盘捕获
+    if (guestControlState !== "requested") return;
     guestControlState = "granted";
     hidePassBox();
     attachControlCapture();
@@ -2075,7 +2092,11 @@ function handleGuestControlMessage(ev) {
     setStatusKey("remote.controlGranted", null, "ok");
     updateControlUi();
   } else if (msg.t === "control-deny") {
-    guestControlState = "idle";
+    // 已授权时收到 deny（对端收回）：走完整释放，否则捕获监听残留且 Esc 失效
+    const wasGranted = guestControlState === "granted";
+    if (!wasGranted && guestControlState !== "requested") return;
+    if (wasGranted) releaseGuestControl(false);
+    else guestControlState = "idle";
     const key = msg.reason === "busy" ? "remote.controlBusy"
       : msg.reason === "native-unavailable" ? "remote.controlNativeUnavailable"
       : msg.reason === "full-screen-required" ? "remote.controlScreenRequired"
@@ -2112,10 +2133,11 @@ function videoContentRect() {
   return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h };
 }
 
+// 坐标夹取到画面内容区 [0,1]：按下/抬起/移动越过黑边时不丢事件——
+// 丢了 mouse-up 会让被控端一直卡在按住状态（拖选/拖拽无法松开）。
 function normalizedPointer(e) {
   const c = videoContentRect();
   if (!c) return null;
-  if (e.clientX < c.x || e.clientX > c.x + c.w || e.clientY < c.y || e.clientY > c.y + c.h) return null;
   return { x: clamp01((e.clientX - c.x) / c.w), y: clamp01((e.clientY - c.y) / c.h) };
 }
 
@@ -2170,7 +2192,10 @@ function onControlContextMenu(e) {
 function onControlWheel(e) {
   if (guestControlState !== "granted") return;
   e.preventDefault();
-  sendCtl({ t: "w", dx: e.deltaX, dy: e.deltaY });
+  // deltaMode 归一化为像素（Chrome 默认值，原生端按 100px ≈ 一格换算）：
+  // Firefox 行模式（1）一格约 3 行，页面模式（2）按视口高换算
+  const scale = e.deltaMode === 1 ? 100 / 3 : e.deltaMode === 2 ? (video.clientHeight || 600) : 1;
+  sendCtl({ t: "w", dx: e.deltaX * scale, dy: e.deltaY * scale });
 }
 
 function onControlKey(e) {
@@ -2253,6 +2278,12 @@ $("controlAllowBtn").addEventListener("click", async () => {
     setStatusKey("remote.controlNativeUnavailable", null, "bad");
     return;
   }
+  // 允许前重校验：确认框挂起期间共享源可能已切到窗口/标签页（切源不收回未决请求）
+  if (!hostSharesFullScreen()) {
+    sendCtlTo(id, { t: "control-deny", reason: "full-screen-required" });
+    setStatusKey("remote.controlScreenRequired", null, "bad");
+    return;
+  }
   let ok = false;
   try { ok = (await nativeInvoke("request_control_permission")) === true; } catch {}
   if (!ok) {
@@ -2261,6 +2292,7 @@ $("controlAllowBtn").addEventListener("click", async () => {
   }
   controlGranted = true;
   controlPeerId = id;
+  scheduleControlExpiry();
   sendCtlTo(id, { t: "control-grant" });
   showControlBanner("host");
   setStatusKey("remote.hostAllowed", null, "ok");
@@ -2297,6 +2329,19 @@ window.addEventListener("keydown", (e) => {
     revokeControl(true);
   }
 }, true);
+
+// 页面卸载兜底：关闭/刷新前尽量通知对端并撤回原生授权，
+// 不等 SCTP/ICE 超时才回收（被控端横幅与注入窗口最长可挂 30 分钟）
+window.addEventListener("pagehide", () => {
+  if (!isRemote) return;
+  try {
+    if (role === "host") {
+      if (controlGranted) revokeControl(true);
+    } else if (guestControlState === "granted") {
+      releaseGuestControl(true);
+    }
+  } catch {}
+});
 
 // ---------- 工具 ----------
 
@@ -2792,6 +2837,8 @@ function wsConnect(onOpen) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const params = new URLSearchParams({ room, role: adminToken && role === "guest" ? "admin" : role });
   if (adminToken && role === "guest") params.set("token", adminToken);
+  // host 密钥：RoomDO 校验，防房间码持有者顶替共享端
+  if (role === "host" && hostSecret) params.set("hs", hostSecret);
   // 本地开发：只有 localhost 允许用 query 参数模拟 remote origin
   if (isRemote && IS_LOCAL_HOST) params.set("mode", "remote");
   const socket = new WebSocket(`${proto}://${location.host}/ws?` + params.toString());
@@ -2835,6 +2882,11 @@ function handleSignal(msg) {
         return;
       }
       if (role === "host") {
+        // 服务端代生成的 host 密钥（本端 localStorage 不可用时）：留存并尽量持久化
+        if (msg.hostSecret) {
+          hostSecret = msg.hostSecret;
+          try { localStorage.setItem("sc_host_secret:" + room, hostSecret); } catch {}
+        }
         // 进房第一件事：登记房间口令（null = 无口令）
         const savedPass = sessionStorage.getItem("sc_host_pass");
         send({ type: "room-pass", pass: savedPass || null });
@@ -2896,6 +2948,8 @@ function handleSignal(msg) {
         $("passErr").textContent = t(passErrorKey);
       } else if (msg.reason === "role-taken") {
         showErrorKey("stage.roleTaken");
+      } else if (msg.reason === "host-auth-failed") {
+        showErrorKey("stage.hostAuthFailed");
       } else {
         showErrorKey("stage.signalError", { reason: msg.reason || "unknown" });
       }
@@ -2943,8 +2997,15 @@ function updateViewerCount() {
 async function createViewerPc(id, admin) {
   if (!localStream) return;
   if (peers.has(id)) {
-    // rejoin 自愈：同 id 重建，旧的直接替换
-    try { peers.get(id).pc.close(); } catch {}
+    // rejoin 自愈：同 id 重建，旧的直接替换。
+    // 语音 Audio 元素也要清理：pc.close() 不保证触发轨道 ended 事件
+    const old = peers.get(id);
+    try { old.pc.close(); } catch {}
+    const oldVoice = remoteVoiceEls.get(id);
+    if (oldVoice) {
+      try { oldVoice.pause(); oldVoice.srcObject = null; } catch {}
+      remoteVoiceEls.delete(id);
+    }
     peers.delete(id);
   }
   await loadTurnCreds(); // 首条连接时取 TURN 凭证；失败则纯 STUN 继续
@@ -3078,9 +3139,15 @@ async function applyNewStream(newStream) {
     video.srcObject = newStream;
     if (!isRemote) setTimeout(captureCover, 1200); // 换源后尽快更新管理员列表封面
   }
-  // 控制中切换到窗口/标签页会改变坐标空间：立即收回控制权，避免误点
-  if (isRemote && controlGranted && !hostSharesFullScreen()) {
-    revokeControl(true);
+  // 控制中切换到窗口/标签页会改变坐标空间：立即收回控制权，避免误点。
+  // 未决请求一并作废——确认框挂起期间切源，点"允许"前会重校验，但这里直接明确拒绝。
+  if (isRemote && (controlGranted || pendingControlPeer) && !hostSharesFullScreen()) {
+    if (pendingControlPeer) {
+      sendCtlTo(pendingControlPeer, { t: "control-deny", reason: "full-screen-required" });
+      pendingControlPeer = null;
+      hideControlRequest();
+    }
+    if (controlGranted) revokeControl(true);
     setStatusKey("remote.controlScreenRequired", null, "bad");
   }
 
@@ -3484,6 +3551,15 @@ async function startShare(codeOverride) {
   $("customCodeHint").classList.remove("error");
   $("customCodeHint").textContent = t("share.customCodeHint");
   room = codeOverride || custom || genCode(); // 刷新恢复时保持原房间码
+  // host secret：证明"我是这个房间的共享端"，防止知道房间码的人以 role=host 顶替。
+  // 首次共享生成并按房间码持久化；localStorage 不可用（隐私模式等）时仍可连接，
+  // 由服务端生成并通过 welcome 下发。
+  hostSecret = null;
+  try { hostSecret = localStorage.getItem("sc_host_secret:" + room) || null; } catch {}
+  if (!hostSecret) {
+    hostSecret = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+    try { localStorage.setItem("sc_host_secret:" + room, hostSecret); } catch {}
+  }
   sessionStorage.setItem("sc_host_room", room); // 标记本标签页是共享端（刷新恢复用）
   sessionStorage.setItem("sc_host_demo", $("demoMode").checked ? "1" : "0");
   sessionStorage.setItem("sc_host_pass", $("roomPass").value.trim()); // 恢复时自动重设口令

@@ -136,8 +136,10 @@ class FakeCtx {
     sock.tags = [...tags];
     this.sockets.add(sock);
     sock.onclosed = async () => {
+      const last = sock.closeFrames.at(-1) ?? {};
       try {
-        await this._do.webSocketClose(sock, sock.closeFrames.at(-1)?.code ?? 0);
+        // 与真实运行时一致：close 回调带 (code, reason, wasClean)
+        await this._do.webSocketClose(sock, last.code ?? 0, last.reason ?? "", true);
       } finally {
         this.sockets.delete(sock);
       }
@@ -156,6 +158,7 @@ class Harness {
   constructor() {
     this.rooms = new Map();
     this.dirs = new Map(); // 直播与协助使用独立目录实例（global / remote:global）
+    this.hostSecrets = new Map(); // DO 实例名 → host secret（模拟客户端 localStorage 持久化）
     this._env = {
       ADMIN_PASSWORD: "test-admin-pass",
       DIRECTORY: {
@@ -198,19 +201,33 @@ const msgs = (sock) => sock.messages.map((m) => JSON.parse(m));
 const ofType = (sock, type) => msgs(sock).filter((m) => m.type === type);
 
 async function connect(h, room, role, opts = {}) {
+  const key = opts.doName || room;
   let url = `https://worker.local/ws?room=${encodeURIComponent(room)}`;
   if (role) url += `&role=${encodeURIComponent(role)}`;
   if (opts.token) url += `&token=${encodeURIComponent(opts.token)}`;
+  if (role === "host") {
+    // 与真实客户端一致：出示持久化的 host secret；opts.hostSecret === null 表示不带（旧客户端）
+    const hs = opts.hostSecret === undefined ? h.hostSecrets.get(key) : opts.hostSecret;
+    if (hs) url += `&hs=${encodeURIComponent(hs)}`;
+  }
   const req = new FakeRequest(url, { headers: { Upgrade: "websocket" } });
   // 生产环境由 Worker 以 `${mode}:${room}` 作为 DO 实例名；测试可直接指定。
-  const res = await h.room(opts.doName || room).fetch(req);
+  const res = await h.room(key).fetch(req);
   if (res.status !== 101) return { status: res.status };
   const server = res.webSocket.peer;
+  // host 鉴权失败等场景：只收到 error，连接已被服务端关闭，不发 room-pass
+  if (server.readyState !== "open") {
+    await flush();
+    return { status: 101, client: res.webSocket, server, rejected: true };
+  }
   if (role === "host" && !opts.deferPass) {
     // 与真实客户端一致：welcome 后立即登记口令（无口令即 null），关闭登记窗口
     await server._do.webSocketMessage(server, JSON.stringify({ type: "room-pass", pass: null }));
   }
   await flush();
+  // 记录服务端代生成的 host secret，供后续连接复用（模拟客户端持久化）
+  const welcome = msgs(res.webSocket)[0];
+  if (role === "host" && welcome?.hostSecret) h.hostSecrets.set(key, welcome.hostSecret);
   return { status: 101, client: res.webSocket, server };
 }
 
@@ -369,6 +386,43 @@ test("容量上限：8 个观看端后 room-full(4003)，管理员隐身不占�
   const vj = ofType(host.client, "viewer-joined").at(-1);
   assert.equal(vj.admin, true);
   assert.equal((await h.dirFetch("/list")).rooms[0].viewers, 8);
+});
+
+// ---------- RoomDO：host 鉴权 ----------
+
+test("host 鉴权：首连绑定 secret，缺失/错误拒绝(4006)，正确 secret 顶替重连", async () => {
+  const h = new Harness();
+  const host1 = await connect(h, "auth", "host");
+  const secret = msgs(host1.client)[0].hostSecret;
+  assert.match(secret, /^[0-9a-f]{64}$/); // 助手未带 hs：服务端代生成并绑定
+
+  const host2 = await connect(h, "auth", "host"); // 助手自动出示 secret → 顶替成功
+  assert.deepEqual(host1.client.closeFrames, [{ code: 4002, reason: "replaced" }]);
+  assert.equal(host2.status, 101);
+  assert.equal(msgs(host2.client)[0].hostSecret, undefined); // 已绑定：welcome 不再下发
+
+  // 错误 secret：先发 error 再 close(4006)
+  const bad = await connect(h, "auth", "host", { hostSecret: "f".repeat(64) });
+  assert.deepEqual(msgs(bad.client), [{ type: "error", reason: "host-auth-failed" }]);
+  assert.deepEqual(bad.client.closeFrames, [{ code: 4006, reason: "host auth failed" }]);
+
+  // 缺失 secret（旧客户端 / 只知道房间码的陌生人）：同样拒绝，且在座共享端不受影响
+  const missing = await connect(h, "auth", "host", { hostSecret: null });
+  assert.deepEqual(msgs(missing.client), [{ type: "error", reason: "host-auth-failed" }]);
+  assert.equal(host2.client.closeFrames.length, 0); // 鉴权失败不踢在座共享端
+
+  // 客户端自带 secret 的房间：首连即绑定客户端提供的值
+  const h2 = new Harness();
+  const own = await connect(h2, "own", "host", { hostSecret: "a".repeat(64) });
+  assert.equal(msgs(own.client)[0].hostSecret, undefined);
+  const again = await connect(h2, "own", "host", { hostSecret: "a".repeat(64) });
+  assert.equal(again.status, 101);
+  const wrongOwn = await connect(h2, "own", "host", { hostSecret: "b".repeat(64) });
+  assert.deepEqual(msgs(wrongOwn.client), [{ type: "error", reason: "host-auth-failed" }]);
+
+  // guest 连接不受 host 鉴权影响
+  const g = await connect(h2, "own", "guest");
+  assert.equal(ofType(g.client, "host-ready").length, 1);
 });
 
 // ---------- RoomDO：房间口令 ----------
@@ -624,13 +678,19 @@ test("远程协助：同一房间码在 live / remote 下是不同 DO，互不�
   const remoteHost = await connect(h, "same-code", "host", { doName: "remote:same-code" });
   assert.equal(msgs(remoteHost.client)[0].mode, "remote");
   assert.equal(msgs(remoteHost.client)[0].max, 1);
-  assert.notEqual(h.room("same-code"), h.room("remote:same-code"));
+  assert.notEqual(msgs(liveHost.client)[0].hostSecret, msgs(remoteHost.client)[0].hostSecret);
 
   // live 端仍可满 8 人；remote 房间不受影响且上限为 1
   const liveGuest = await connect(h, "same-code", "guest");
   assert.equal(ofType(liveGuest.client, "host-ready").length, 1);
   const remoteGuest = await connect(h, "same-code", "guest", { doName: "remote:same-code" });
   assert.equal(ofType(remoteGuest.client, "host-ready").length, 1);
+
+  // 真实隔离证据：两份独立 storage，一侧登记的口令哈希对另一侧不可见
+  await send(liveHost.server, { type: "room-pass", pass: "livepass" });
+  const liveHash = await h.room("same-code").ctx.storage.get("passHash");
+  assert.match(liveHash, /^[0-9a-f]{64}$/);
+  assert.equal(await h.room("remote:same-code").ctx.storage.get("passHash"), null);
 });
 
 // ---------- Worker 入口 ----------
@@ -689,6 +749,33 @@ test("Worker 入口：TURN 凭证在未配置时返回 enabled:false", async () 
   const h = new Harness();
   const res = await worker.fetch(new FakeRequest("https://worker.local/turn-creds?room=abcdef"), h.env());
   assert.deepEqual(await res.json(), { enabled: false });
+});
+
+test("Worker 入口：TURN 凭证只发活跃房间并按模式打 customIdentifier", async () => {
+  const h = new Harness();
+  await connect(h, "turnroom", "host");                                 // 注册进直播目录 global
+  await connect(h, "turnroom", "host", { doName: "remote:turnroom" });  // 注册进协助目录 remote:global
+  const env = { ...h.env(), TURN_KEY_ID: "test-key", TURN_KEY_API_TOKEN: "test-token" };
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    return new RealResponse(JSON.stringify({ iceServers: [{ urls: "turn:test" }] }), { status: 200 });
+  };
+  try {
+    const live = await worker.fetch(new FakeRequest("https://worker.local/turn-creds?room=turnroom"), env);
+    assert.deepEqual(await live.json(), { enabled: true, iceServers: [{ urls: "turn:test" }] });
+    const remote = await worker.fetch(new FakeRequest("https://remote.ohtoai.top/turn-creds?room=turnroom"), env);
+    assert.deepEqual(await remote.json(), { enabled: true, iceServers: [{ urls: "turn:test" }] });
+    // 未注册房间不签发
+    const ghost = await worker.fetch(new FakeRequest("https://worker.local/turn-creds?room=ghostroom"), env);
+    assert.deepEqual(await ghost.json(), { enabled: false, reason: "room-not-active" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((c) => c.body.customIdentifier), ["room:turnroom", "remote:room:turnroom"]);
+  assert.ok(calls.every((c) => c.url.startsWith("https://rtc.live.cloudflare.com/")));
 });
 
 test("Worker 入口：remote 域名使用独立 DO 且 /admin/* 一律 404", async () => {

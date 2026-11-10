@@ -14,8 +14,19 @@
         font: 14px/1.6 system-ui, sans-serif;
       }
     </style>
+    <!--
+      生产构建的占位页：窗口 URL 是相对路径 index.html（WebviewUrl::App），
+      `tauri dev` 会自动改写为 devUrl（http://localhost:8787/?mode=remote），
+      打包产物则加载本页并跳转到正式站点。JS 被禁用时给出可点击的链接。
+    -->
+    <script>
+      location.replace("https://remote.ohtoai.top/");
+    </script>
   </head>
   <body>
-    <p>正在连接 remote.ohtoai.top…</p>
+    <p>
+      正在连接 remote.ohtoai.top…<br />
+      <a href="https://remote.ohtoai.top/" style="color: #8cb4ff">点此手动打开</a>
+    </p>
   </body>
 </html>

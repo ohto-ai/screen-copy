@@ -58,7 +58,7 @@ pub struct InputEvent {
 #[cfg(windows)]
 mod native {
     use super::{DisplayInfo, InputEvent};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::Foundation::HWND;
@@ -79,6 +79,13 @@ mod native {
     /// 注入窗口到期时间（Unix ms）。0 = 未授权。
     static CONTROL_EXPIRES_AT: AtomicU64 = AtomicU64::new(0);
     const CONTROL_TTL_MS: u64 = 30 * 60 * 1000;
+
+    /// 当前被远端按住且尚未释放的鼠标键（位 0/1/2 = 左/中/右）。
+    /// 授权撤销或到期时补发 UP 事件，避免被控端卡在拖选/拖拽状态。
+    static HELD_BUTTONS: AtomicU32 = AtomicU32::new(0);
+    const BTN_LEFT: u32 = 1;
+    const BTN_MIDDLE: u32 = 2;
+    const BTN_RIGHT: u32 = 4;
 
     fn now_ms() -> u64 {
         SystemTime::now()
@@ -120,7 +127,21 @@ mod native {
     }
 
     pub fn revoke() {
+        release_held_buttons();
         CONTROL_EXPIRES_AT.store(0, Ordering::SeqCst);
+    }
+
+    fn release_held_buttons() {
+        let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
+        if held & BTN_LEFT != 0 {
+            unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+        }
+        if held & BTN_MIDDLE != 0 {
+            unsafe { mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0) };
+        }
+        if held & BTN_RIGHT != 0 {
+            unsafe { mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0) };
+        }
     }
 
     fn screen_size() -> (i32, i32) {
@@ -157,16 +178,21 @@ mod native {
     }
 
     fn mouse_button(button: i32, down: bool) {
-        let flag = match (button, down) {
-            (0, true) => MOUSEEVENTF_LEFTDOWN,
-            (0, false) => MOUSEEVENTF_LEFTUP,
-            (1, true) => MOUSEEVENTF_MIDDLEDOWN,
-            (1, false) => MOUSEEVENTF_MIDDLEUP,
-            (2, true) => MOUSEEVENTF_RIGHTDOWN,
-            (2, false) => MOUSEEVENTF_RIGHTUP,
+        let (flag, bit) = match (button, down) {
+            (0, true) => (MOUSEEVENTF_LEFTDOWN, BTN_LEFT),
+            (0, false) => (MOUSEEVENTF_LEFTUP, BTN_LEFT),
+            (1, true) => (MOUSEEVENTF_MIDDLEDOWN, BTN_MIDDLE),
+            (1, false) => (MOUSEEVENTF_MIDDLEUP, BTN_MIDDLE),
+            (2, true) => (MOUSEEVENTF_RIGHTDOWN, BTN_RIGHT),
+            (2, false) => (MOUSEEVENTF_RIGHTUP, BTN_RIGHT),
             _ => return,
         };
         unsafe { mouse_event(flag, 0, 0, 0, 0) };
+        if down {
+            HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+        } else {
+            HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+        }
     }
 
     fn modifier_vks(ctrl: bool, alt: bool, shift: bool, meta: bool) -> Vec<u8> {
@@ -204,6 +230,8 @@ mod native {
 
     pub fn inject(ev: InputEvent) -> Result<(), String> {
         if !control_active() {
+            // 授权已撤销/到期：补发可能卡住的鼠标 UP 再拒绝
+            release_held_buttons();
             return Err("control-not-granted".into());
         }
         match ev.kind.as_str() {

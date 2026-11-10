@@ -28,7 +28,9 @@
 - 当前只实现 Windows 注入。macOS 需要辅助功能授权与 CGEvent；Linux/Wayland
   基本不可行，后续按需补充。
 - 已知限制：被 UAC 提升的窗口不接受普通权限进程的输入（Windows UIPI）；
-  IME/组合输入、部分浏览器保留快捷键（Ctrl+W、Win 键等）暂不支持。
+  IME/组合输入、部分浏览器保留快捷键（Ctrl+W、Win 键等）暂不支持；
+  「按 Esc 断开」由网页监听实现，webview 失焦或页面无响应时不生效，
+  此时兜底是 30 分钟授权自动到期（期间每次注入前都会重新校验，撤销后立即失效）。
 
 ## 构建
 
@@ -48,8 +50,9 @@ cd desktop
 npx tauri dev
 ```
 
-> `tauri.conf.json` 的 `devUrl` 指向 `http://localhost:8787/?mode=remote`，
-> 生产窗口 `url` 指向 `https://remote.ohtoai.top`。
+> 窗口 URL 是相对路径 `index.html`：`tauri dev` 会自动改写为 `devUrl`
+> （`http://localhost:8787/?mode=remote`，即本地 Worker 的协助模式），
+> 打包产物则先加载 `web-shell/index.html` 占位页，再跳转到 `https://remote.ohtoai.top`。
 
 打包（MSI + NSIS 安装包）：
 
