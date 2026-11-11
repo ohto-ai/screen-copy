@@ -1557,32 +1557,34 @@ function qualityLabel(q) {
 }
 
 const STUN_ICE_SERVERS = [
+  { urls: ["stun:stun.l.google.com:19302"] },
+  { urls: ["stun:stun1.l.google.com:19302"] },
   { urls: ["stun:stun.miwifi.com:3478"] },
   { urls: ["stun:stun.chat.bilibili.com:3478"] },
-  { urls: ["stun:stun.qq.com:3478"] },
+  { urls: ["stun:stun.cloudflare.com:53"] },
   { urls: ["stun:stun.cloudflare.com:3478"] },
-  { urls: ["stun:stun.l.google.com:19302"] },
+  { urls: ["stun:stun.voipstunt.com:3478"] },
 ];
 let iceConfig = { iceServers: [...STUN_ICE_SERVERS], iceCandidatePoolSize: 2 };
 let iceConfigPromise = null;
-let iceServersAt = 0;
-let turnDisabled = false; // Worker 未配置 TURN / 上游失败：本页不再反复请求
-const TURN_REFRESH_MS = 5.5 * 60 * 60 * 1000; // 凭证 6 小时有效，提前半小时换新
+let iceServersAt = 0; // 0 = 无缓存或请求进行中
+let turnDisabled = false;
+const TURN_REFRESH_MS = 5.5 * 60 * 60 * 1000;
 
-// TURN 兜底：打洞失败的会话经 Cloudflare Realtime TURN 中继（未配置则保持纯 STUN）。
-// Worker 只给"活跃房间"签发临时凭证，并按 IP 限流、给凭证打房间标识，防止额度被刷。
-// 成功结果缓存；房间尚未注册/限流等临时失败允许下次重试。
 function loadTurnCreds() {
   if (turnDisabled) return Promise.resolve();
-  // 距上次签发不足 5.5 小时直接复用；长会话接近 TTL 时为新连接重新签发
-  if (iceConfigPromise && (!iceServersAt || Date.now() - iceServersAt < TURN_REFRESH_MS)) {
-    return iceConfigPromise;
-  }
+
+  const now = Date.now();
+  const inFlight = iceConfigPromise && iceServersAt === 0;
+  const fresh = iceConfigPromise && iceServersAt && now - iceServersAt < TURN_REFRESH_MS;
+  if (inFlight || fresh) return iceConfigPromise;
+
+  iceServersAt = 0; // 先标记进行中，再启动请求，避免异步回填时间戳被覆盖
   iceConfigPromise = (async () => {
     try {
       const r = await fetch(`/turn-creds?room=${encodeURIComponent(room || "")}${MODE_QS}`, {
         cache: "no-store",
-        signal: AbortSignal.timeout(3000), // TURN 是可选兜底，不能拖慢协商
+        signal: AbortSignal.timeout(3000),
       });
       const d = await r.json();
       if (d.enabled && Array.isArray(d.iceServers)) {
@@ -1591,15 +1593,14 @@ function loadTurnCreds() {
         return;
       }
       if (!d.reason) {
-        // 未配置/上游失败：回退纯 STUN，本页不再重试
+        // 约定：永久性失败（未配置）不带 reason；临时失败必须带 reason，走下方重试
         turnDisabled = true;
         iceConfig.iceServers = [...STUN_ICE_SERVERS];
         return;
       }
     } catch {}
-    iceConfigPromise = null; // 临时失败：下次调用重试
+    iceConfigPromise = null; // 临时失败（含限流）：下次调用重试
   })();
-  iceServersAt = 0; // 标记为进行中：并发的调用复用同一个 Promise
   return iceConfigPromise;
 }
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉 I/L/O/0/1 等易混字符
