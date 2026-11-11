@@ -2,6 +2,12 @@
 
 `remote.ohtoai.top` 的远程协助会话中，**只有被控端需要安装这个桌面端**。
 控制端仍然只需要浏览器：看画面、开麦通话、请求控制都在网页里完成。
+网页端不提供“浏览器被控/创建协助”，只展示这个桌面端的下载入口和协助链接输入框。
+
+下载地址（GitHub Actions 会持续覆盖同名资源）：
+
+- <https://github.com/ohto-ai/screen-copy/releases/download/desktop-latest/ScreenCopyRemoteAgent_x64-setup.exe>
+- <https://github.com/ohto-ai/screen-copy/releases/download/desktop-latest/ScreenCopyRemoteAgent_x64.msi>
 
 ## 它做什么
 
@@ -39,15 +45,14 @@
 Visual Studio 的 “C++ 生成工具” 组件（链接器）。
 
 ```bash
-# 在仓库根目录
-npm install -D @tauri-apps/cli
+# 安装依赖（已包含 @tauri-apps/cli）
+npm ci
 
 # 开发：先启动 Worker
 npm run dev
 
-# 另开终端，进入 desktop（CLI 会自动找到 src-tauri）
-cd desktop
-npx tauri dev
+# 另开终端，从仓库根目录启动桌面端（会自动找到 desktop/src-tauri）
+npm run desktop:dev
 ```
 
 > 窗口 URL 是相对路径 `index.html`：`tauri dev` 会自动改写为 `devUrl`
@@ -57,9 +62,12 @@ npx tauri dev
 打包（MSI + NSIS 安装包）：
 
 ```bash
-cd desktop
-npx tauri build
+npm run desktop:build
 ```
+
+GitHub Actions（`.github/workflows/desktop.yml`）会在 `desktop/**` 变化时自动执行同样的
+构建，并把固定文件名的安装包覆盖上传到 `desktop-latest` Release，所以网页上的下载链接
+始终可用。
 
 产物：
 
@@ -91,7 +99,8 @@ desktop/src-tauri/target/release/bundle/nsis/ScreenCopy Remote Agent_0.1.0_x64-s
   `public/index.html` 在 WebView 里完成，与浏览器版共用同一套代码。
 - 桌面端信任 `remote.ohtoai.top` 这个 origin；请确保该域名/Cloudflare 账号的
   控制权安全，不要把它指向不受控的内容。
-- CI 目前只跑 Web 侧测试，还未加入 Rust/Tauri 构建。
+- `.github/workflows/desktop.yml` 负责 Windows 构建与滚动 Release；Web 侧的 CI 仍然只跑
+  Worker 信令测试和 `wrangler` 干跑构建。
 - Dependabot 报 `glib < 0.20` 的迭代器 soundness 公告（R-UST-001 类）：该 crate
   是 Tauri 2.x 在 **Linux/GTK** 目标下的依赖（gtk-rs 0.18 栈），Windows 构建
   （本项目唯一发布目标）不编译这部分代码；2.x 内无法升级，等 Tauri 上游切换

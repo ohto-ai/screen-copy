@@ -41,8 +41,9 @@ npm run dev          # http://localhost:8787
 测试连通性无需真实共享屏幕：打开 `http://localhost:8787/?demo=1`，勾选"演示模式"后开始共享，
 它发送一个测试动画画面，用于验证信令与 P2P 链路。
 
-本地调试远程协助：打开 `http://localhost:8787/?mode=remote`（只在 localhost 生效），
-即可在同一个 dev server 上测试 1 对 1、语音与控制流程；生成的协助链接会自动带 `mode=remote`。
+本地调试远程协助：打开 `http://localhost:8787/?mode=remote`（只在 localhost 生效）会进入
+控制端 / 下载页；要调试被控端，另开终端运行 `npm run desktop:dev`，桌面端会把窗口指向
+同一个 dev server。生成的协助链接会自动带 `mode=remote`。
 
 ## 部署到 Cloudflare
 
@@ -90,6 +91,11 @@ screen_copy/
 
 未配置时 Deploy 工作流会自动跳过，不影响 CI，可继续用本地 `npx wrangler deploy`。
 
+**桌面端构建与发布**：`.github/workflows/desktop.yml` 会在 `desktop/**` 变化时用
+`windows-latest` 构建 MSI / NSIS，并把固定文件名的安装包覆盖上传到 `desktop-latest`
+滚动 Release。它使用仓库内置的 `GITHUB_TOKEN`（需要 workflow 的 `contents: write`），
+不需要额外 secrets；网页上的下载按钮直接指向该 Release 的固定资源名。
+
 ## 使用
 
 1. **共享端**：打开网站 → 开始共享 → 选择屏幕 → 复制观看链接发给对方
@@ -104,18 +110,23 @@ screen_copy/
 
 直播域名保持**纯单向**；需要通话或控制时使用协助域名。两者房间码、目录、配额统计完全隔离。
 
-1. **被控端**：打开 <https://remote.ohtoai.top> → 开始远程协助 → 选择要共享的屏幕（可选系统音频）→ 把协助链接发给对方
+1. **被控端**：在 <https://remote.ohtoai.top> 下载 Windows 桌面端 → 打开应用 → 开始远程协助 →
+   **选择“整个屏幕”**（可选系统音频）→ 把协助链接发给对方
 2. **控制端**：打开链接即可看画面；点「开麦」双方可通话；点「请求控制」后，被控端会看到确认框
 3. **被控端确认**：网页弹窗 + 操作系统原生确认框（30 分钟有效）。允许后控制端可操作键鼠；按 `Esc` 或点「断开控制」立即收回
-4. **浏览器模式**：被控端不安装桌面端也能共享屏幕和双向语音，但无法接受键鼠注入；控制端始终只需浏览器
+4. **角色分工**：网页端只做控制端，**不提供浏览器被控/创建协助**；被控端必须使用桌面端。
+   这样从入口就避免“浏览器共享了但无法被控”的无效会话
 5. 协助会话**不会**出现在管理员房间列表、不上传封面、不允许管理员隐身加入
 6. **共享端鉴权**：首次共享时浏览器生成 host 密钥并按房间码保存在本机，之后所有
    `role=host` 的信令连接必须出示（直播与协助均生效），防止知道房间码的人顶替共享端
-7. **桌面端**（Windows）：源码与构建方法见 [`desktop/README.md`](desktop/README.md)，可生成 MSI / NSIS 安装包；已在 Windows 上实测通过完整控制链路
+7. **桌面端分发**：源码见 [`desktop/README.md`](desktop/README.md)；GitHub Actions 会自动构建
+   MSI / NSIS 并覆盖到滚动 Release，网页下载按钮固定指向
+   `releases/download/desktop-latest/ScreenCopyRemoteAgent_x64-setup.exe`（或 `.msi`）
 
 > 键鼠控制的原生能力在 `desktop/`（Tauri + Windows SendInput）。控制事件走该会话已有的
 > DataChannel（可靠通道传点击/按键，不可靠通道传鼠标移动），不经过信令服务器。
-> **共享时必须选择“整个屏幕”**：共享窗口/标签页时画面坐标与屏幕坐标不一致，页面会拒绝控制请求。
+> **协助模式只允许“整个屏幕”**：浏览器选择器仍会列出窗口/标签页，但页面会在拿到轨道后
+> 校验 `displaySurface`，不是整屏就停止采集并提示重选，避免坐标空间不一致导致误操作。
 >
 > **通话回声提示**：如果同时共享系统音频又外放对方语音，共享端的系统音频采集可能把
 > 对方声音再传回去形成回授。建议戴耳机，或只开麦克风、不勾选系统音频。

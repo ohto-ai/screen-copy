@@ -128,6 +128,27 @@
   button.btn-ghost:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); border-color: var(--border); transform: none; }
   button.btn-lg { width: 100%; padding: 13px 16px; font-size: 14.5px; border-radius: 12px; }
   button.btn-block { width: 100%; }
+  .download-btn {
+    display: flex; align-items: center; justify-content: center;
+    width: 100%; padding: 13px 16px; border-radius: 12px;
+    border: 1px solid var(--border);
+    font-size: 14.5px; font-weight: 600; line-height: 1.2;
+    text-decoration: none; cursor: pointer;
+    transition: background .18s ease, border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+  }
+  .download-btn.primary {
+    color: #fff;
+    background: linear-gradient(135deg, #5b8cff 0%, #3f6fff 100%);
+    border-color: rgba(130, 165, 255, 0.55);
+    box-shadow: 0 10px 28px rgba(63, 111, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+  .download-btn.primary:hover { background: linear-gradient(135deg, #6d9aff 0%, #4a78ff 100%); transform: translateY(-1px); box-shadow: 0 13px 34px rgba(63, 111, 255, 0.38); }
+  .download-btn.secondary { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+  .download-btn.secondary:hover { background: rgba(255, 255, 255, 0.075); border-color: var(--border-strong); transform: translateY(-1px); }
+  .download-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--dim); font-size: 11.5px; line-height: 1.5; }
+  .download-meta a { color: var(--accent); text-decoration: none; }
+  .download-meta a:hover { text-decoration: underline; }
+  .download-card .field-hint { margin-top: 2px; }
   #installBtn { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
   #installBtn svg { width: 14px; height: 14px; }
   #ghLink {
@@ -735,7 +756,7 @@
     </div>
 
     <div class="landing-grid">
-      <div class="card share-card">
+      <div id="shareCard" class="card share-card">
         <div class="card-head">
           <div class="icon-tile" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -758,6 +779,7 @@
           <input type="checkbox" id="demoMode">
           <span class="option-text"><span data-i18n="share.demo">演示模式</span><small data-i18n="share.demoHint">不采集屏幕，发送测试动画验证连通性</small></span>
         </label>
+        <p id="remoteScreenHint" class="field-hint hidden" data-i18n="remote.screenOnlyHint"></p>
 
         <div class="field-row">
           <label class="field-label" for="qualitySel" data-i18n="quality.label">画质</label>
@@ -775,7 +797,31 @@
         <button id="restoreBtn" class="primary hidden"></button>
         <button id="shareBtn" class="primary btn-lg" data-i18n="share.start">开始共享</button>
         <div id="shareLink"></div>
+        <div id="captureErr" class="field-hint error hidden" role="alert"></div>
         <p id="remoteNativeNote" class="field-hint hidden" data-i18n="remote.nativeHint"></p>
+      </div>
+
+      <div id="agentDownloadCard" class="card download-card hidden">
+        <div class="card-head">
+          <div class="icon-tile" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v11m0 0 4-4m-4 4-4-4"/>
+              <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </div>
+          <div>
+            <h2 data-i18n="remote.downloadTitle">被控端：下载桌面端</h2>
+            <p data-i18n="remote.downloadSub">浏览器无法注入键鼠；安装后由桌面端共享整个屏幕并接受控制。</p>
+          </div>
+        </div>
+
+        <a id="downloadExe" class="download-btn primary" href="https://github.com/ohto-ai/screen-copy/releases/download/desktop-latest/ScreenCopyRemoteAgent_x64-setup.exe" target="_blank" rel="noopener noreferrer" data-i18n="remote.downloadExe">下载 Windows 安装包（.exe）</a>
+        <a id="downloadMsi" class="download-btn secondary" href="https://github.com/ohto-ai/screen-copy/releases/download/desktop-latest/ScreenCopyRemoteAgent_x64.msi" target="_blank" rel="noopener noreferrer" data-i18n="remote.downloadMsi">下载 MSI</a>
+        <div class="download-meta">
+          <a href="https://github.com/ohto-ai/screen-copy/releases/tag/desktop-latest" target="_blank" rel="noopener noreferrer" data-i18n="remote.releases">查看所有版本</a>
+          <span data-i18n="remote.downloadFoot">控制端无需安装，直接打开协助链接即可。</span>
+        </div>
+        <p class="field-hint" data-i18n="remote.downloadHint">安装后打开应用 → 共享整个屏幕 → 把链接发给对方。</p>
       </div>
 
       <div class="card watch-card">
@@ -1170,6 +1216,17 @@ const I18N = {
     "remote.heroTitle1": "远程协助，",
     "remote.heroTitle2": "看得见也帮得上",
     "remote.heroSub": "共享屏幕并开麦通话；对方请求后，经你确认才能操作键鼠。所有媒体走点对点加密传输。",
+    "remote.browserHeroEyebrow": "控制端免安装 · 被控端需桌面端 · 1 对 1",
+    "remote.browserHeroSub": "被控端下载桌面端并共享整个屏幕；控制端无需安装，打开链接即可观看、通话和请求控制。",
+    "remote.downloadTitle": "被控端：下载桌面端",
+    "remote.downloadSub": "浏览器无法注入键鼠；安装后由桌面端共享整个屏幕并接受控制。",
+    "remote.downloadExe": "下载 Windows 安装包（.exe）",
+    "remote.downloadMsi": "下载 MSI",
+    "remote.releases": "查看所有版本",
+    "remote.downloadFoot": "控制端无需安装，直接打开协助链接即可。",
+    "remote.downloadHint": "安装后打开应用 → 共享整个屏幕 → 把链接发给对方。",
+    "remote.screenOnlyHint": "远程协助仅支持共享整个屏幕；选择窗口或标签页会被拒绝。",
+    "remote.monitorRequired": "远程协助需要共享整个屏幕，请重新选择“整个屏幕”。",
     "remote.shareTitle": "共享我的屏幕，接受协助",
     "remote.shareSub": "生成协助链接，对方打开后可看画面、通话；键鼠控制需要你每次明确允许。",
     "remote.watchTitle": "协助对方",
@@ -1402,6 +1459,17 @@ const I18N = {
     "remote.heroTitle1": "Remote assistance,",
     "remote.heroTitle2": "see it and help fix it",
     "remote.heroSub": "Share your screen and talk; the other side can control your keyboard and mouse only after you explicitly allow it. All media is peer-to-peer encrypted.",
+    "remote.browserHeroEyebrow": "No install for the helper · Desktop app for the controlled side",
+    "remote.browserHeroSub": "The controlled side downloads the desktop app and shares an entire screen. The helper just opens the link to watch, talk and request control.",
+    "remote.downloadTitle": "Controlled side: download the desktop app",
+    "remote.downloadSub": "A browser cannot inject keyboard/mouse input. Install the app to share an entire screen and accept control.",
+    "remote.downloadExe": "Download Windows installer (.exe)",
+    "remote.downloadMsi": "Download MSI",
+    "remote.releases": "All releases",
+    "remote.downloadFoot": "No install needed for the helper — just open the assist link.",
+    "remote.downloadHint": "Open the app → share an entire screen → send the link to the other side.",
+    "remote.screenOnlyHint": "Remote assist only supports sharing an entire screen; window/tab sources are rejected.",
+    "remote.monitorRequired": "Remote assist requires an entire-screen share. Please pick “Entire screen” again.",
     "remote.shareTitle": "Share my screen and get help",
     "remote.shareSub": "Create an assist link. The other side can watch and talk; mouse and keyboard need your approval every time.",
     "remote.watchTitle": "Help someone",
@@ -1738,6 +1806,17 @@ const REMOTE_STATUS_KEYS = {
   "stage.roomFull": "remote.roomFull",
 };
 
+// 远程协助的两种角色：被控端必须是桌面端（原生注入），网页端只做控制端。
+// 浏览器里隐藏“创建协助”，改为下载桌面端；桌面端里隐藏下载、显示创建。
+function applyRemoteRoleUi() {
+  if (!isRemote) return;
+  const canHost = !!nativeInvoke;
+  $("shareCard").classList.toggle("hidden", !canHost);
+  $("agentDownloadCard").classList.toggle("hidden", canHost);
+  $("heroEyebrow").dataset.i18n = canHost ? "remote.heroEyebrow" : "remote.browserHeroEyebrow";
+  $("heroSub").dataset.i18n = canHost ? "remote.heroSub" : "remote.browserHeroSub";
+}
+
 function applyModeChrome() {
   if (!isRemote) return;
   document.body.classList.add("mode-remote");
@@ -1774,6 +1853,8 @@ function applyModeChrome() {
     nativeNote.classList.remove("hidden");
     nativeNote.dataset.i18n = "remote.controlNativeHint";
   }
+  $("remoteScreenHint").classList.remove("hidden");
+  applyRemoteRoleUi();
   // 协助页不引导安装 PWA：远程会话需要一个稳定、可随时刷新的页面
   $("installBtn").classList.add("hidden");
 }
@@ -2683,10 +2764,7 @@ async function enableSystemAudio() {
   try {
     // 系统音频只能在采集时获得：这里重新采集一次完整来源（选择器里确认同一屏幕即可），
     // 再由 applyNewStream 通过预建 audio sender 无重协商地补上音频轨。
-    const s = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 30, max: 60 } },
-      audio: { echoCancellation: false, noiseSuppression: false },
-    });
+    const s = await captureDisplayMedia(true);
     if (closing || role !== "host" || !localStream) {
       for (const tr of s.getTracks()) { try { tr.stop(); } catch {} }
       return;
@@ -2699,7 +2777,9 @@ async function enableSystemAudio() {
     await applyNewStream(s);
     setStatusKey("stage.audioAdded", null, "ok");
   } catch (err) {
-    if (err && err.name !== "NotAllowedError") {
+    if (err && err.name === "MonitorRequiredError") {
+      setStatusKey("remote.monitorRequired", null, "bad");
+    } else if (err && err.name !== "NotAllowedError") {
       setStatusKey("stage.switchFailed", { err: err.message }, "bad");
     } else {
       setStatusKey("stage.sharing", { n: countHumanPeers() }, peers.size ? "ok" : "");
@@ -3177,10 +3257,7 @@ async function switchSource() {
   btn.disabled = true;
   try {
     const wantAudio = audioOn || $("withAudio").checked;
-    const s = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 30, max: 60 } },
-      audio: wantAudio ? { echoCancellation: false, noiseSuppression: false } : false,
-    });
+    const s = await captureDisplayMedia(wantAudio);
     if (closing || role !== "host" || !localStream) {
       for (const tr of s.getTracks()) { try { tr.stop(); } catch {} }
       return;
@@ -3188,7 +3265,9 @@ async function switchSource() {
     await applyNewStream(s);
     setStatusKey("stage.shareSourceSwitched", { n: countHumanPeers() }, "ok");
   } catch (err) {
-    if (err && err.name !== "NotAllowedError") {
+    if (err && err.name === "MonitorRequiredError") {
+      setStatusKey("remote.monitorRequired", null, "bad");
+    } else if (err && err.name !== "NotAllowedError") {
       setStatusKey("stage.switchFailed", { err: err.message }, "bad"); // 用户取消选择则保持原源，不打扰
     }
   } finally {
@@ -3539,6 +3618,34 @@ async function onRemoteSdp(msg) {
 
 // ---------- 共享端 ----------
 
+// 远程协助只允许整屏共享：控制事件按屏幕坐标注入，窗口/标签页的坐标空间无效。
+// 浏览器原生选择器无法隐藏窗口/标签页选项，这里用 displaySurface 首选整屏，
+// 并在拿到轨道后校验；不是整屏就停止并抛 MonitorRequiredError，让调用方提示重选。
+async function captureDisplayMedia(withAudio) {
+  const videoConstraints = isRemote
+    ? {
+        displaySurface: "monitor",
+        surfaceSwitching: "exclude",
+        selfBrowserSurface: "exclude",
+        frameRate: { ideal: 30, max: 60 },
+      }
+    : { frameRate: { ideal: 30, max: 60 } };
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: videoConstraints,
+    audio: withAudio ? { echoCancellation: false, noiseSuppression: false } : false,
+  });
+  if (isRemote) {
+    const surface = stream.getVideoTracks()[0]?.getSettings?.().displaySurface;
+    if (surface && surface !== "monitor") {
+      for (const tr of stream.getTracks()) { try { tr.stop(); } catch {} }
+      const err = new Error("monitor-required");
+      err.name = "MonitorRequiredError";
+      throw err;
+    }
+  }
+  return stream;
+}
+
 async function startShare(codeOverride) {
   if (!webrtcOk) { $("compatNotice").classList.remove("hidden"); return; }
   // 自定义房间码：留空自动生成；只允许 Worker 认可的字符集（统一大写，方便口头/手输）
@@ -3571,6 +3678,8 @@ async function startShare(codeOverride) {
   role = "host";
   closing = false; // 同一标签页内停止后重新共享：清除上一次的挂断标记
   $("shareBtn").disabled = true;
+  $("captureErr").classList.add("hidden");
+  $("captureErr").textContent = "";
   const link = `${location.origin}/?room=${room}${MODE_QS}`;
   // 先在手势内创建静音轨（AudioContext 可能需要用户激活），供后续无重协商增删音频
   audioToggleSupported = !!getSilentTrack();
@@ -3580,12 +3689,7 @@ async function startShare(codeOverride) {
     if ($("demoMode").checked) {
       localStream = makeDemoStream(room);
     } else {
-      localStream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 60 } },
-        audio: $("withAudio").checked
-          ? { echoCancellation: false, noiseSuppression: false }
-          : false,
-      });
+      localStream = await captureDisplayMedia($("withAudio").checked);
       // 用户点了浏览器自带的"停止共享"，等同停止
       localStream.getVideoTracks()[0].addEventListener("ended", stopShare);
     }
@@ -3600,7 +3704,12 @@ async function startShare(codeOverride) {
     // 未真正开始共享：释放手势期创建的静音轨
     if (silentAudioTrack) { try { silentAudioTrack.stop(); } catch {} silentAudioTrack = null; }
     if (silentAudioCtx) { try { silentAudioCtx.close(); } catch {} silentAudioCtx = null; silentAudioOsc = null; }
-    if (err.name !== "NotAllowedError") {
+    if (err.name === "MonitorRequiredError") {
+      // 协助模式选到了窗口/标签页：停在落地页给出明确提示，避免进入无效会话
+      const box = $("captureErr");
+      box.textContent = t("remote.monitorRequired");
+      box.classList.remove("hidden");
+    } else if (err.name !== "NotAllowedError") {
       showErrorKey("stage.captureFailed", { err: err.message });
     }
     return;

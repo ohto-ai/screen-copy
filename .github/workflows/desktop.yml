@@ -1,0 +1,82 @@
+name: Desktop Agent
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建 Windows 被控端
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - run: npm ci
+
+      - name: 构建 MSI / NSIS
+        run: npm run desktop:build
+
+      - name: 整理固定文件名的安装包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $nsis = Get-ChildItem "desktop/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem "desktop/src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $nsis -or -not $msi) { throw "installers not found" }
+          Copy-Item $nsis.FullName "out/ScreenCopyRemoteAgent_x64-setup.exe"
+          Copy-Item $msi.FullName "out/ScreenCopyRemoteAgent_x64.msi"
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: screencopy-remote-agent-windows
+          path: out/*
+
+      # 网页端使用固定下载地址：
+      #   /releases/download/desktop-latest/ScreenCopyRemoteAgent_x64-setup.exe
+      #   /releases/download/desktop-latest/ScreenCopyRemoteAgent_x64.msi
+      # 每次构建覆盖同名资源即可保持链接稳定。
+      - name: 发布滚动 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view desktop-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create desktop-latest `
+              --title "ScreenCopy Remote Agent (latest)" `
+              --notes "Windows 被控端安装包（未签名，SmartScreen 可能提示）。控制端无需安装，打开 https://remote.ohtoai.top/ 的协助链接即可。" `
+              --latest
+          }
+          gh release upload desktop-latest `
+            "out/ScreenCopyRemoteAgent_x64-setup.exe" `
+            "out/ScreenCopyRemoteAgent_x64.msi" `
+            --clobber

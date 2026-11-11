@@ -15,6 +15,8 @@
 - [x] **DataChannel 数据面**：offer 前预建 `ctl`（可靠有序）+ `input`（不可靠、零重传）；点击/按键/滚轮走可靠通道，鼠标移动走不可靠通道并 60Hz 合并
 - [x] **网页端控制授权**：请求 → 被控端确认 → 授予；支持拒绝、主动收回、对方断开自动收回、`Esc` 立即断开；坐标归一化并处理 `object-fit: contain` 黑边
 - [x] **Windows 原生注入**：`desktop/` Tauri + SendInput；原生确认框开启 30 分钟注入窗口，网页无法绕过
+- [x] **桌面端分发**：网页只做控制端，被控端改为下载桌面端；GitHub Actions 自动构建 MSI/NSIS 并覆盖 `desktop-latest` Release，下载链接固定
+- [x] **协助只允许整屏**：`getDisplayMedia` 首选整屏并在取流后校验 `displaySurface`，窗口/标签页会被停止并提示重选（浏览器原生选择器仍会列出窗口，这是浏览器行为，页面已强制拒绝）
 - [x] **桌面端构建验证**：Rust/Tauri 编译、图标、MSI/NSIS 安装包、ACL 权限、完整“请求 → 原生确认 → DataChannel 输入 → 注入 → 收回拒绝”链路实测
 - [ ] **多显示器 / 高 DPI 校准**：当前按主显示器坐标注入；共享非主屏或混合缩放时需要校准或原生选择目标屏
 - [ ] **剪贴板同步**：复用 `ctl` 通道 + clipboard API，需用户手势授权，默认关闭
