@@ -153,7 +153,7 @@ npx wrangler secret put SSO_STATE_SECRET
 ```
 
 已注册的回调地址为 `https://live.ohtoai.top/api/sso/callback`。登录成功后 Worker 写入
-HttpOnly 的 `screen_admin` 签名会话 Cookie（HMAC-SHA256，7 天，SameSite=Lax，HTTPS 下带 Secure）；
+HttpOnly 的 `screen_admin` 签名会话 Cookie（HMAC-SHA256，到期时间与 SSO 会话一致，SameSite=Lax，HTTPS 下带 Secure）；
 `/admin/rooms`、`/admin/turn-usage` 和管理员 WebSocket 同时接受该 Cookie 或原来的 `?token=`。
 页面会先请求 `/api/sso/status`，已登录则直接显示房间列表，且不会把哨兵值当令牌发给 API/WebSocket。
 SSO 路由只在直播域名可用；`remote.ohtoai.top` 的 `/admin/*` 与 `/api/sso/*` 一律 404。

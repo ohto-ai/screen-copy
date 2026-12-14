@@ -820,13 +820,14 @@ function cookieHeader(setCookie) {
   return setCookie.split(";")[0];
 }
 
-test("SSO 会话 Cookie：HMAC 签名、7 天有效期、篡改/换密钥拒绝、HTTPS 加 Secure", async () => {
+test("SSO 会话 Cookie：HMAC 签名、随 SSO 过期、篡改/换密钥拒绝、HTTPS 加 Secure", async () => {
   const env = { SSO_STATE_SECRET: "state-secret-0123456789abcdef" };
   const https = new FakeRequest("https://live.ohtoai.top/admin");
-  const cookie = await createSsoCookie(https, env, "admin@example.com");
+  const expiresAt = Math.floor(Date.now() / 1000) + 7 * 86400;
+  const cookie = await createSsoCookie(https, env, "admin@example.com", expiresAt);
   assert.match(cookie, /^screen_admin=/);
   assert.match(cookie, /Path=\//);
-  assert.match(cookie, /Max-Age=604800/);
+  assert.match(cookie, /Max-Age=60479[89]/);
   assert.match(cookie, /HttpOnly/);
   assert.match(cookie, /SameSite=Lax/);
   assert.match(cookie, /Secure/);
@@ -855,6 +856,7 @@ test("SSO 会话 Cookie：HMAC 签名、7 天有效期、篡改/换密钥拒绝�
   // 本地 http 不加 Secure；clear 立即过期
   const local = await createSsoCookie(
     new FakeRequest("http://127.0.0.1:8798/admin"), env, "local@example.com",
+    expiresAt,
   );
   assert.ok(!/;\s*Secure/.test(local));
   const cleared = clearSsoCookie(https);
@@ -876,6 +878,7 @@ test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie"
 
   const setCookie = await createSsoCookie(
     new FakeRequest("https://worker.local/admin"), env, "admin@example.com",
+    Math.floor(Date.now() / 1000) + 7 * 86400,
   );
   const cookie = cookieHeader(setCookie);
   const status = await worker.fetch(
@@ -1002,7 +1005,12 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
     }
     if (String(url).endsWith("/internal/validate")) {
       return new RealResponse(
-        JSON.stringify({ active: true, sub: "user-1", email: "admin@example.com" }),
+        JSON.stringify({
+          active: true,
+          sub: "user-1",
+          email: "admin@example.com",
+          sso_session_exp: Math.floor(Date.now() / 1000) + 7 * 86400,
+        }),
         { status: 200 },
       );
     }
@@ -1026,7 +1034,7 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
   const setCookies = callback.headers.getSetCookie();
   const adminCookie = setCookies.find((c) => c.startsWith("screen_admin="));
   assert.ok(adminCookie);
-  assert.match(adminCookie, /Max-Age=604800/);
+  assert.match(adminCookie, /Max-Age=60479[89]/);
   assert.match(adminCookie, /HttpOnly/);
   assert.match(adminCookie, /SameSite=Lax/);
   assert.ok(setCookies.some((c) => c.startsWith("sso_admin_state=;") && /Max-Age=0/.test(c)));
@@ -1061,6 +1069,7 @@ test("RoomDO 管理员：接受同源 screen_admin Cookie，拒绝跨源 Cookie"
   const host = await connect(h, "sso-adm", "host");
   const cookie = cookieHeader(await createSsoCookie(
     new FakeRequest("https://worker.local/admin"), h.env(), "admin@example.com",
+    Math.floor(Date.now() / 1000) + 7 * 86400,
   ));
 
   const cross = await connect(h, "sso-adm", "admin", {

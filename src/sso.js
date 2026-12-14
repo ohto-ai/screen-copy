@@ -145,6 +145,13 @@ export async function finishSsoLogin(env, request) {
         if (!identity.active || typeof identity.sub !== 'string') {
             return failure('invalid_token', '访问令牌无效。');
         }
+        const now = Math.floor(Date.now() / 1000);
+        if (
+            typeof identity.sso_session_exp !== 'number' ||
+            identity.sso_session_exp <= now
+        ) {
+            return failure('invalid_token', 'SSO 会话有效期无效。');
+        }
         return {
             ok: true,
             user: {
@@ -154,6 +161,7 @@ export async function finishSsoLogin(env, request) {
                 scope: identity.scope || '',
             },
             returnTo: payload.returnTo,
+            sessionExpiresAt: identity.sso_session_exp,
             setCookies: [clearCookie],
         };
     }

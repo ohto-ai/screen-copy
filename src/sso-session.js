@@ -9,7 +9,6 @@
  */
 
 const COOKIE = "screen_admin";
-const TTL_SECONDS = 7 * 24 * 60 * 60;
 
 function base64url(bytes) {
   let binary = "";
@@ -105,16 +104,21 @@ function serializeCookie(request, value, maxAge) {
 }
 
 /** Create the Set-Cookie value for a freshly authenticated admin session. */
-export async function createSsoCookie(request, env, email) {
+export async function createSsoCookie(request, env, email, sessionExpiresAt) {
   const key = secret(env);
   if (!key) throw new Error("SSO_STATE_SECRET is not configured");
+  const expiresAtMs = sessionExpiresAt * 1000;
   const payload = {
     v: 1,
     email: String(email || "").slice(0, 320),
-    exp: Date.now() + TTL_SECONDS * 1000,
+    exp: expiresAtMs,
   };
   const body = base64url(new TextEncoder().encode(JSON.stringify(payload)));
-  return serializeCookie(request, `${body}.${await hmac(key, body)}`, TTL_SECONDS);
+  return serializeCookie(
+    request,
+    `${body}.${await hmac(key, body)}`,
+    Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)),
+  );
 }
 
 /** Verify the `screen_admin` cookie. Returns { email, exp } or null. */

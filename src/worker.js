@@ -920,7 +920,12 @@ export default {
         const headers = new Headers({ Location: "/admin", "Cache-Control": "no-store" });
         headers.append(
           "Set-Cookie",
-          await createSsoCookie(request, env, result.user.email || result.user.sub),
+          await createSsoCookie(
+            request,
+            env,
+            result.user.email || result.user.sub,
+            result.sessionExpiresAt,
+          ),
         );
         for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
         return new Response(null, { status: 302, headers });
