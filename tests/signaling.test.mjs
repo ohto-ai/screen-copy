@@ -11,6 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import worker, { RoomDO, DirectoryDO, makeIconPng } from "../src/worker.js";
+import { createSsoCookie, readSsoIdentity, clearSsoCookie } from "../src/sso-session.js";
 
 // ---------- Workers 运行时桩 ----------
 
@@ -210,7 +211,9 @@ async function connect(h, room, role, opts = {}) {
     const hs = opts.hostSecret === undefined ? h.hostSecrets.get(key) : opts.hostSecret;
     if (hs) url += `&hs=${encodeURIComponent(hs)}`;
   }
-  const req = new FakeRequest(url, { headers: { Upgrade: "websocket" } });
+  const req = new FakeRequest(url, {
+    headers: { Upgrade: "websocket", ...(opts.headers || {}) },
+  });
   // 生产环境由 Worker 以 `${mode}:${room}` 作为 DO 实例名；测试可直接指定。
   const res = await h.room(key).fetch(req);
   if (res.status !== 101) return { status: res.status };
@@ -798,6 +801,281 @@ test("Worker 入口：remote 域名使用独立 DO 且 /admin/* 一律 404", asy
   assert.equal(welcome.mode, "remote");
   assert.equal(welcome.max, 1);
   assert.ok(h.rooms.has("remote:assist-code")); // DO 实例名带模式前缀
+});
+
+// ---------- ohtoai SSO ----------
+
+function ssoEnv() {
+  return {
+    SSO_ISSUER: "https://sso.example",
+    SSO_CLIENT_ID: "screen-copy",
+    SSO_CLIENT_SECRET: "client-secret",
+    SSO_REDIRECT_URI: "https://live.ohtoai.top/api/sso/callback",
+    SSO_INTERNAL_SECRET: "internal-secret",
+    SSO_STATE_SECRET: "state-secret-0123456789abcdef",
+  };
+}
+
+function cookieHeader(setCookie) {
+  return setCookie.split(";")[0];
+}
+
+test("SSO 会话 Cookie：HMAC 签名、7 天有效期、篡改/换密钥拒绝、HTTPS 加 Secure", async () => {
+  const env = { SSO_STATE_SECRET: "state-secret-0123456789abcdef" };
+  const https = new FakeRequest("https://live.ohtoai.top/admin");
+  const cookie = await createSsoCookie(https, env, "admin@example.com");
+  assert.match(cookie, /^screen_admin=/);
+  assert.match(cookie, /Path=\//);
+  assert.match(cookie, /Max-Age=604800/);
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Lax/);
+  assert.match(cookie, /Secure/);
+
+  const header = cookieHeader(cookie);
+  const [name, value] = header.split("=");
+  const read = (cookieValue, readEnv = env) => readSsoIdentity(
+    new FakeRequest("https://live.ohtoai.top/admin", {
+      headers: { Cookie: `${name}=${cookieValue}` },
+    }),
+    readEnv,
+  );
+  const identity = await read(value);
+  assert.equal(identity.email, "admin@example.com");
+  assert.ok(identity.exp > Date.now() + 6.9 * 24 * 3600 * 1000);
+
+  // 签名或密钥不匹配一律拒绝
+  const tampered = value.slice(0, -1) + (value.endsWith("A") ? "B" : "A");
+  assert.equal(await read(tampered), null);
+  assert.equal(await read(value, { SSO_STATE_SECRET: "another-secret-0123456789" }), null);
+  assert.equal(await read(value, {}), null);
+  // 无 Cookie / 坏 Cookie
+  assert.equal(await readSsoIdentity(https, env), null);
+  assert.equal(await read("garbage"), null);
+
+  // 本地 http 不加 Secure；clear 立即过期
+  const local = await createSsoCookie(
+    new FakeRequest("http://127.0.0.1:8798/admin"), env, "local@example.com",
+  );
+  assert.ok(!/;\s*Secure/.test(local));
+  const cleared = clearSsoCookie(https);
+  assert.match(cleared, /^screen_admin=;/);
+  assert.match(cleared, /Max-Age=0/);
+});
+
+test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie", async () => {
+  const h = new Harness();
+  const env = {
+    ...h.env(),
+    ...ssoEnv(),
+    ROOM: { idFromName: (n) => n, get: (id) => ({ fetch: (req) => h.room(id).fetch(req) }) },
+  };
+  await connect(h, "sso-api", "host");
+
+  const anonymous = await worker.fetch(new FakeRequest("https://worker.local/api/sso/status"), env);
+  assert.deepEqual(await anonymous.json(), { authenticated: false, email: null, enabled: true });
+
+  const setCookie = await createSsoCookie(
+    new FakeRequest("https://worker.local/admin"), env, "admin@example.com",
+  );
+  const cookie = cookieHeader(setCookie);
+  const status = await worker.fetch(
+    new FakeRequest("https://worker.local/api/sso/status", { headers: { Cookie: cookie } }),
+    env,
+  );
+  assert.deepEqual(await status.json(), {
+    authenticated: true, email: "admin@example.com", enabled: true,
+  });
+
+  // 同源 Cookie：不带 token 也能读房间列表
+  const rooms = await worker.fetch(
+    new FakeRequest("https://worker.local/admin/rooms", { headers: { Cookie: cookie } }),
+    env,
+  );
+  assert.equal(rooms.status, 200);
+  assert.equal((await rooms.json()).rooms[0].code, "sso-api");
+  const turn = await worker.fetch(
+    new FakeRequest("https://worker.local/admin/turn-usage", { headers: { Cookie: cookie } }),
+    env,
+  );
+  assert.equal(turn.status, 200); // 未配置分析凭据 → enabled:false，但鉴权已通过
+  assert.equal((await turn.json()).enabled, false);
+
+  // 跨源 Cookie（Origin/Sec-Fetch-Site）拒绝
+  const crossOrigin = await worker.fetch(
+    new FakeRequest("https://worker.local/admin/rooms", {
+      headers: { Cookie: cookie, Origin: "https://evil.example" },
+    }),
+    env,
+  );
+  assert.equal(crossOrigin.status, 403);
+  const crossSite = await worker.fetch(
+    new FakeRequest("https://worker.local/admin/rooms", {
+      headers: { Cookie: cookie, "Sec-Fetch-Site": "cross-site" },
+    }),
+    env,
+  );
+  assert.equal(crossSite.status, 403);
+
+  // 登出：返回 JSON 并下发 Max-Age=0 的 screen_admin
+  const logout = await worker.fetch(
+    new FakeRequest("https://worker.local/api/sso/logout", {
+      method: "POST",
+      headers: { Cookie: cookie },
+    }),
+    env,
+  );
+  assert.equal(logout.status, 200);
+  assert.deepEqual(await logout.json(), { ok: true });
+  const cleared = logout.headers.getSetCookie();
+  assert.ok(cleared.some((c) => c.startsWith("screen_admin=;") && /Max-Age=0/.test(c)));
+});
+
+test("Worker SSO：登录返回 302 与 state Cookie；未配置/远程域名回退", async () => {
+  const env = ssoEnv();
+  const login = await worker.fetch(
+    new FakeRequest("https://live.ohtoai.top/api/sso/login", {
+      headers: { Accept: "text/html" },
+    }),
+    env,
+  );
+  assert.equal(login.status, 302);
+  const target = new URL(login.headers.get("Location"));
+  assert.equal(target.origin, "https://sso.example");
+  assert.equal(target.pathname, "/authorize");
+  assert.equal(target.searchParams.get("client_id"), "screen-copy");
+  assert.equal(target.searchParams.get("redirect_uri"), "https://live.ohtoai.top/api/sso/callback");
+  assert.equal(target.searchParams.get("response_type"), "code");
+  assert.equal(target.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(target.searchParams.get("state"));
+  assert.ok(target.searchParams.get("code_challenge"));
+  const stateCookies = login.headers.getSetCookie();
+  assert.ok(stateCookies.some((c) => c.startsWith("sso_admin_state=") && /HttpOnly/.test(c)));
+
+  // 未配置：回管理页并带错误码
+  const off = await worker.fetch(new FakeRequest("https://live.ohtoai.top/api/sso/login"), {});
+  assert.equal(off.status, 302);
+  assert.equal(off.headers.get("Location"), "/admin?sso_error=sso_not_configured");
+
+  // 回调失败（缺少 state Cookie）也应回 /admin?sso_error=…
+  const callback = await worker.fetch(
+    new FakeRequest("https://live.ohtoai.top/api/sso/callback?state=x&code=y"),
+    env,
+  );
+  assert.equal(callback.status, 302);
+  assert.match(callback.headers.get("Location"), /^\/admin\?sso_error=/);
+
+  // SSO 路由只属于直播 origin
+  for (const path of ["/api/sso/login", "/api/sso/callback", "/api/sso/status", "/api/sso/logout"]) {
+    const res = await worker.fetch(new FakeRequest("https://remote.ohtoai.top" + path), env);
+    assert.equal(res.status, 404);
+  }
+});
+
+test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", async () => {
+  const h = new Harness();
+  const env = {
+    ...h.env(),
+    SSO_ISSUER: "http://127.0.0.1:9999",
+    SSO_CLIENT_ID: "screen-copy",
+    SSO_CLIENT_SECRET: "client-secret",
+    SSO_REDIRECT_URI: "http://127.0.0.1:8798/api/sso/callback",
+    SSO_INTERNAL_SECRET: "internal-secret",
+    SSO_STATE_SECRET: "state-secret-0123456789abcdef",
+    ROOM: { idFromName: (n) => n, get: (id) => ({ fetch: (req) => h.room(id).fetch(req) }) },
+  };
+  await connect(h, "sso-cb", "host");
+
+  const login = await worker.fetch(new FakeRequest("http://127.0.0.1:8798/api/sso/login"), env);
+  assert.equal(login.status, 302);
+  const stateCookie = login.headers.getSetCookie()
+    .find((c) => c.startsWith("sso_admin_state="));
+  assert.ok(stateCookie);
+  const state = new URL(login.headers.get("Location")).searchParams.get("state");
+  assert.ok(state);
+
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), body: String(init.body || "") });
+    if (String(url).endsWith("/token")) {
+      return new RealResponse(JSON.stringify({ access_token: "test-access-token" }), { status: 200 });
+    }
+    if (String(url).endsWith("/internal/validate")) {
+      return new RealResponse(
+        JSON.stringify({ active: true, sub: "user-1", email: "admin@example.com" }),
+        { status: 200 },
+      );
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  let callback;
+  try {
+    callback = await worker.fetch(
+      new FakeRequest(
+        `http://127.0.0.1:8798/api/sso/callback?state=${encodeURIComponent(state)}&code=test-code`,
+        { headers: { Cookie: stateCookie.split(";")[0] } },
+      ),
+      env,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  assert.equal(callback.status, 302);
+  assert.equal(callback.headers.get("Location"), "/admin");
+  const setCookies = callback.headers.getSetCookie();
+  const adminCookie = setCookies.find((c) => c.startsWith("screen_admin="));
+  assert.ok(adminCookie);
+  assert.match(adminCookie, /Max-Age=604800/);
+  assert.match(adminCookie, /HttpOnly/);
+  assert.match(adminCookie, /SameSite=Lax/);
+  assert.ok(setCookies.some((c) => c.startsWith("sso_admin_state=;") && /Max-Age=0/.test(c)));
+
+  // 兑换与身份校验都打到 issuer（本地回环 → 测试桩 fetch）
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].url.endsWith("/token"));
+  assert.match(calls[0].body, /grant_type=authorization_code/);
+  assert.match(calls[0].body, /code=test-code/);
+  assert.ok(calls[1].url.endsWith("/internal/validate"));
+
+  // 回调签发的 Cookie 可用于 status / 管理接口
+  const adminHeader = adminCookie.split(";")[0];
+  const status = await worker.fetch(
+    new FakeRequest("http://127.0.0.1:8798/api/sso/status", { headers: { Cookie: adminHeader } }),
+    env,
+  );
+  assert.deepEqual(await status.json(), {
+    authenticated: true, email: "admin@example.com", enabled: true,
+  });
+  const rooms = await worker.fetch(
+    new FakeRequest("http://127.0.0.1:8798/admin/rooms", { headers: { Cookie: adminHeader } }),
+    env,
+  );
+  assert.equal(rooms.status, 200);
+  assert.equal((await rooms.json()).rooms[0].code, "sso-cb");
+});
+
+test("RoomDO 管理员：接受同源 screen_admin Cookie，拒绝跨源 Cookie", async () => {
+  const h = new Harness();
+  h.env().SSO_STATE_SECRET = "state-secret-0123456789abcdef";
+  const host = await connect(h, "sso-adm", "host");
+  const cookie = cookieHeader(await createSsoCookie(
+    new FakeRequest("https://worker.local/admin"), h.env(), "admin@example.com",
+  ));
+
+  const cross = await connect(h, "sso-adm", "admin", {
+    headers: { Cookie: cookie, Origin: "https://evil.example" },
+  });
+  assert.equal(cross.status, 403);
+
+  const admin = await connect(h, "sso-adm", "admin", {
+    headers: { Cookie: cookie, Origin: "https://worker.local" },
+  });
+  assert.equal(admin.status, 101);
+  const welcome = msgs(admin.client)[0];
+  assert.equal(welcome.admin, true);
+  assert.equal(welcome.needPass, false);
+  assert.equal(ofType(host.client, "viewer-joined").at(-1).admin, true);
 });
 
 // ---------- PWA 图标 ----------

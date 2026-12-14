@@ -25,6 +25,16 @@ routes = [
 TURN_KEY_ID = "e93a6f95557065fc7dfd3ae8061d1651"
 CF_ACCOUNT_ID = "56b7a606dea43d8763922a42d711c0b3"
 
+# ohtoai SSO（管理台登录；只在直播域名可用）
+# 另需设置三个 secret（勿写进仓库）：
+#   npx wrangler secret put SSO_CLIENT_SECRET
+#   npx wrangler secret put SSO_INTERNAL_SECRET
+#   npx wrangler secret put SSO_STATE_SECRET
+# 本地开发把六项都放在 .dev.vars；回调地址为 http://127.0.0.1:8798/api/sso/callback。
+SSO_ISSUER = "https://sso.ohtoai.top"
+SSO_CLIENT_ID = "screen-copy"
+SSO_REDIRECT_URI = "https://live.ohtoai.top/api/sso/callback"
+
 # 静态资源（public/ 下的前端页面），由同一个 Worker 托管
 [assets]
 directory = "./public"
@@ -45,3 +55,9 @@ new_sqlite_classes = ["RoomDO"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["DirectoryDO"]
+
+# SSO 授权服务器（同账号 Worker sso-auth）；/token 与 /internal/validate 走内部调用。
+# 本地 wrangler dev 若未运行 sso-auth，helper 会在 SSO_ALLOW_PUBLIC_FALLBACK=true 时直连 issuer。
+[[services]]
+binding = "SSO_AUTH"
+service = "sso-auth"

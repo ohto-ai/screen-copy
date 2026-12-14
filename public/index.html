@@ -370,6 +370,14 @@
   #adminLogin input[type="password"] { text-align: center; font-family: var(--mono); letter-spacing: 0.12em; padding: 12px; }
   #adminLogin label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
   #adminLogin label input { width: 15px; height: 15px; accent-color: var(--accent); }
+  #adminSsoBtn { width: 100%; padding: 13px 16px; font-weight: 750; }
+  .admin-divider {
+    display: flex; align-items: center; gap: 10px;
+    color: var(--dim); font-size: 11px; letter-spacing: 0.04em;
+  }
+  .admin-divider::before, .admin-divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
   #adminRooms { display: flex; flex-direction: column; gap: 14px; }
   .admin-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .section-label { color: var(--text); font-size: 13px; font-weight: 650; letter-spacing: -0.01em; }
@@ -872,6 +880,8 @@
       </div>
 
       <div id="adminLogin">
+        <button id="adminSsoBtn" class="primary" data-i18n="admin.ssoLogin">使用 ohtoai SSO 登录</button>
+        <div class="admin-divider" data-i18n="admin.ssoOrPassword">或使用管理员密码</div>
         <input type="password" id="adminPass" placeholder="管理员密码" autocomplete="current-password" data-i18n-placeholder="admin.passPlaceholder">
         <label><input type="checkbox" id="adminRemember" checked> <span data-i18n="admin.remember">在本机记住密码（localStorage，仅自己可见）</span></label>
         <button id="adminLoginBtn" class="primary" data-i18n="admin.login">登录</button>
@@ -1099,10 +1109,13 @@ const I18N = {
     "admin.remember": "在本机记住密码（localStorage，仅自己可见）",
     "admin.login": "登录",
     "admin.loggingIn": "自动登录中…",
+    "admin.ssoLogin": "使用 ohtoai SSO 登录",
+    "admin.ssoOrPassword": "或使用管理员密码",
+    "admin.ssoFailed": "ohtoai SSO 登录失败（{code}），请重试或使用管理员密码",
     "admin.badPassword": "密码错误",
     "admin.tooMany": "尝试过多，请 15 分钟后再试",
     "admin.rooms": "活跃房间",
-    "admin.logout": "退出并清除记住的密码",
+    "admin.logout": "退出登录",
     "admin.refresh": "刷新",
     "admin.thRoom": "房间码",
     "admin.thViewers": "观看人数",
@@ -1342,10 +1355,13 @@ const I18N = {
     "admin.remember": "Remember password on this device (localStorage, private to you)",
     "admin.login": "Sign in",
     "admin.loggingIn": "Signing in…",
+    "admin.ssoLogin": "Sign in with ohtoai SSO",
+    "admin.ssoOrPassword": "or use the admin password",
+    "admin.ssoFailed": "ohtoai SSO sign-in failed ({code}). Try again or use the admin password.",
     "admin.badPassword": "Wrong password",
     "admin.tooMany": "Too many attempts. Try again in 15 minutes.",
     "admin.rooms": "Active rooms",
-    "admin.logout": "Sign out & forget password",
+    "admin.logout": "Sign out",
     "admin.refresh": "Refresh",
     "admin.thRoom": "Room",
     "admin.thViewers": "Viewers",
@@ -1718,7 +1734,7 @@ let hostStoppedFlag = false; // 观看端：已收到 bye（对方主动停止�
 let hostPingTimer = null;    // 共享端心跳（刷新目录活跃时间）
 let iceReconnectTimer = null; // 观看端 ICE 断线自愈定时器
 let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
-let adminToken = null;       // 管理员令牌（登录后获得）
+let adminToken = null;       // 管理员令牌；SSO 登录时是哨兵 "sso"（不会发给服务端）
 let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
 let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
 let hostSecret = null;       // 共享端：房间 host 密钥（localStorage 按房间码持久化，Worker 校验）
@@ -2919,8 +2935,10 @@ async function captureCover() {
 
 function wsConnect(onOpen) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const params = new URLSearchParams({ room, role: adminToken && role === "guest" ? "admin" : role });
-  if (adminToken && role === "guest") params.set("token", adminToken);
+  const adminMode = Boolean(adminToken) && role === "guest";
+  const params = new URLSearchParams({ room, role: adminMode ? "admin" : role });
+  // SSO 模式：不把 "sso" 哨兵当令牌发送，RoomDO 用同源 screen_admin Cookie 鉴权
+  if (adminMode && !isSsoAuth()) params.set("token", adminToken);
   // host 密钥：RoomDO 校验，防房间码持有者顶替共享端
   if (role === "host" && hostSecret) params.set("hs", hostSecret);
   // 本地开发：只有 localhost 允许用 query 参数模拟 remote origin
@@ -4102,8 +4120,39 @@ $("switchBtn").addEventListener("click", switchSource);
 // ---------- 管理员面板 ----------
 
 const ADMIN_STORE_KEY = "sc_admin_pass";
+const SSO_TOKEN = "sso"; // SSO 登录哨兵：不发给 API/WebSocket，服务端凭 screen_admin Cookie 鉴权
+function isSsoAuth() { return adminToken === SSO_TOKEN; }
+function adminTokenQuery() {
+  return adminToken && !isSsoAuth() ? "?token=" + encodeURIComponent(adminToken) : "";
+}
 // 封面只接受位图 data URL（服务端同样校验），避免 javascript: 等注入
 const COVER_DATA_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+// 页面加载时先问 /api/sso/status：已有 screen_admin Cookie 就直接进入房间列表，
+// 否则退回「SSO 按钮 + 管理员密码」登录界面。
+async function initAdminRoute() {
+  $("landing").classList.add("hidden");
+  $("adminPanel").classList.remove("hidden");
+  try {
+    const r = await fetch("/api/sso/status", { cache: "no-store" });
+    if (r.ok) {
+      const d = await r.json();
+      if (d.authenticated) {
+        adminToken = SSO_TOKEN;
+      } else if (d.enabled === false) {
+        // 服务端未配置 SSO：隐藏无效入口，保留密码兜底
+        $("adminSsoBtn").classList.add("hidden");
+        document.querySelector(".admin-divider")?.classList.add("hidden");
+      }
+    }
+  } catch {}
+  const ssoError = new URLSearchParams(location.search).get("sso_error");
+  if (ssoError) {
+    history.replaceState(null, "", location.pathname);
+    alert(t("admin.ssoFailed", { code: ssoError }));
+  }
+  showAdmin();
+}
 
 function showAdmin() {
   $("landing").classList.add("hidden");
@@ -4158,6 +4207,9 @@ async function tryLogin(password, auto) {
   }
 }
 
+$("adminSsoBtn").addEventListener("click", () => {
+  location.href = "/api/sso/login";
+});
 $("adminLoginBtn").addEventListener("click", async () => {
   const pass = $("adminPass").value;
   if (!pass) { $("adminPass").focus(); return; }
@@ -4166,9 +4218,11 @@ $("adminLoginBtn").addEventListener("click", async () => {
 });
 $("adminPass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("adminLoginBtn").click(); });
 $("adminRefresh").addEventListener("click", refreshRooms);
-$("adminLogout").addEventListener("click", () => {
+$("adminLogout").addEventListener("click", async () => {
   adminToken = null;
   localStorage.removeItem(ADMIN_STORE_KEY);
+  // 无论当前是 SSO 还是密码会话，都通知服务端清除 screen_admin Cookie
+  try { await fetch("/api/sso/logout", { method: "POST" }); } catch {}
   showAdmin();
 });
 $("adminBack").addEventListener("click", () => {
@@ -4225,8 +4279,8 @@ function renderRooms(rooms) {
 
 async function refreshRooms() {
   try {
-    const r = await fetch("/admin/rooms?token=" + encodeURIComponent(adminToken));
-    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌过期重新登录
+    const r = await fetch("/admin/rooms" + adminTokenQuery());
+    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌/Cookie 过期重新登录
     const d = await r.json();
     lastRooms = Array.isArray(d.rooms) ? d.rooms : [];
     renderRooms(lastRooms);
@@ -4286,8 +4340,8 @@ async function refreshTurnUsage() {
   lastTurnUsage = null;
   renderTurnUsage(null);
   try {
-    const r = await fetch("/admin/turn-usage?token=" + encodeURIComponent(adminToken));
-    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌过期重新登录
+    const r = await fetch("/admin/turn-usage" + adminTokenQuery());
+    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌/Cookie 过期重新登录
     lastTurnUsage = await r.json();
   } catch {
     lastTurnUsage = { enabled: false, reason: "network" };
@@ -4349,7 +4403,7 @@ if (!isRemote && "serviceWorker" in navigator &&
   if (p.get("watch") === "1") $("roomInput").focus(); // PWA 快捷方式
   if (p.get("share") === "1") $("shareBtn").focus();
   if (!isRemote && (location.pathname === "/admin" || p.has("admin"))) {
-    showAdmin();
+    initAdminRoute().catch(() => showAdmin());
     return;
   }
   const r = (p.get("room") || "").toUpperCase();

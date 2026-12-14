@@ -133,7 +133,7 @@ screen_copy/
 
 ### 管理员控制台（可选）
 
-打开 **`/admin`**（如 `https://live.ohtoai.top/admin`），用管理员密码登录后可以：
+打开 **`/admin`**（如 `https://live.ohtoai.top/admin`），用 **ohtoai SSO** 或管理员密码登录后可以：
 
 - 查看当前所有活跃房间（房间码、观看人数、活跃时间、**画面封面缩略图**）
 - **隐身加入**任意房间观看——不显示在共享端界面、不计入观看人数与上限
@@ -142,8 +142,28 @@ screen_copy/
 > 封面缩略图为 320×180 JPEG，由共享端每 60 秒截取一张有效帧（自动跳过黑屏/纯色），
 > 暂存于房间目录 DO，**仅供管理员列表展示，不转发给观看端**；房间失效后自动清理。
 
-启用方式：`npx wrangler secret put ADMIN_PASSWORD` 设置密码（未设置时 `/admin` 登录功能关闭）。
-登录令牌 1 小时有效，仅存于页面内存。
+**ohtoai SSO（推荐）**：`wrangler.toml` 的 `[vars]` 已配置 `SSO_ISSUER` / `SSO_CLIENT_ID` /
+`SSO_REDIRECT_URI`，`[[services]]` 把 `SSO_AUTH` 绑定到同账号的 `sso-auth` Worker。部署前再设置三个
+secret（不要写进仓库）：
+
+```bash
+npx wrangler secret put SSO_CLIENT_SECRET
+npx wrangler secret put SSO_INTERNAL_SECRET
+npx wrangler secret put SSO_STATE_SECRET
+```
+
+已注册的回调地址为 `https://live.ohtoai.top/api/sso/callback`。登录成功后 Worker 写入
+HttpOnly 的 `screen_admin` 签名会话 Cookie（HMAC-SHA256，7 天，SameSite=Lax，HTTPS 下带 Secure）；
+`/admin/rooms`、`/admin/turn-usage` 和管理员 WebSocket 同时接受该 Cookie 或原来的 `?token=`。
+页面会先请求 `/api/sso/status`，已登录则直接显示房间列表，且不会把哨兵值当令牌发给 API/WebSocket。
+SSO 路由只在直播域名可用；`remote.ohtoai.top` 的 `/admin/*` 与 `/api/sso/*` 一律 404。
+
+本地开发把同一组变量写入 `.dev.vars`（不提交）：`SSO_REDIRECT_URI=http://127.0.0.1:8798/api/sso/callback`；
+`SSO_ALLOW_PUBLIC_FALLBACK=true` 让本地 Service Binding 不可用时直连公网 issuer。
+
+**密码兜底**：`npx wrangler secret put ADMIN_PASSWORD` 设置密码后仍可用原来的登录框
+（未设置时仅 SSO 登录可用）。密码登录令牌 1 小时有效，仅存于页面内存；「退出登录」会同时
+清除记住的密码与 SSO Cookie。
 
 **画质调节**：共享端可选「自动 / 高清 / 均衡 / 流畅」，共享过程中也能即时切换。
 - **自动（默认）**：共享端每 2 秒采样所有观看端的丢包率与 RTT（取最差者），连续变差自动逐级降档；稳定约 16 秒后逐级回升。带滞回与冷却，避免档位抖动。状态栏会显示当前自动档位与实时指标

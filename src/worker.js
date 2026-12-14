@@ -6,7 +6,8 @@
  *  2. /ws —— 房间信令：每房间一个 RoomDO，支持 1 host + N guest（mesh，各自独立 pc）
  *  3. /turn-creds —— Realtime TURN 临时凭证签发
  *  4. /admin/* —— 管理员：口令换令牌、房间列表（DirectoryDO）、TURN 用量（Cloudflare GraphQL）
- *  5. /icon-*.png —— 运行时生成的 PWA 图标（无需在仓库里提交二进制文件）
+ *  5. /api/sso/* —— ohtoai SSO 登录（直播域名专用；成功后签发 screen_admin 会话 Cookie）
+ *  6. /icon-*.png —— 运行时生成的 PWA 图标（无需在仓库里提交二进制文件）
  *
  * 双模式（同仓库、同 Worker、一次部署，两个自定义域名 / 两个独立 origin）：
  *   live.ohtoai.top   mode=live：单向直播，1 host + 最多 8 个观看端，只在管理目录可见
@@ -36,6 +37,9 @@
  *    {type:"ping"}                                          心跳（host），仅刷新目录活跃时间，不转发
  *  错误：{type:"error", reason:"room-full"|"role-taken"|"host-auth-failed"}；admin 鉴权失败直接 HTTP 403
  */
+
+import { beginSsoLogin, finishSsoLogin, ssoConfigured } from "./sso.js";
+import { createSsoCookie, readSsoIdentity, clearSsoCookie } from "./sso-session.js";
 
 const MAX_VIEWERS = 8;         // 普通观看端上限（管理员隐身观看不计入）
 const MAX_REMOTE_VIEWERS = 1;  // 远程协助：同一时刻只允许一个控制端
@@ -107,6 +111,40 @@ async function verifyAdminToken(env, token) {
   return sig === token.slice(dot + 1); // 比对对象为等长 HMAC 摘要，无时序泄露风险
 }
 
+// 把 ws/wss Origin 归一成 http/https，便于 WebSocket 握手与页面 Origin 比较。
+function normalizedOrigin(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "wss:") url.protocol = "https:";
+    else if (url.protocol === "ws:") url.protocol = "http:";
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+// SSO 会话 Cookie 只在同源请求中生效：浏览器会为跨源 fetch/WebSocket 带上 Origin，
+// 这里显式比对；没有这些头的一般是非浏览器客户端（仍需持有 HttpOnly Cookie 本身）。
+function isSameOriginRequest(request) {
+  const expected = normalizedOrigin(request.url);
+  if (!expected) return false;
+  const origin = request.headers.get("Origin");
+  if (origin) return normalizedOrigin(origin) === expected;
+  const referer = request.headers.get("Referer");
+  if (referer) return normalizedOrigin(referer) === expected;
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site && site !== "same-origin" && site !== "none") return false;
+  return true;
+}
+
+// 管理接口鉴权：保持旧的 `?token=` 口令令牌，或接受同源的 ohtoai SSO 会话 Cookie。
+export async function isAdminRequest(request, env) {
+  const token = new URL(request.url).searchParams.get("token") || "";
+  if (token && (await verifyAdminToken(env, token))) return true;
+  if (!isSameOriginRequest(request)) return false;
+  return Boolean(await readSsoIdentity(request, env));
+}
+
 // ---------- 房间 DO：1 host + N guest 的信令交换机 ----------
 
 export class RoomDO {
@@ -131,13 +169,16 @@ export class RoomDO {
     const room = url.searchParams.get("room") || "";
     await this.ctx.storage.put("code", room); // hibernation 唤醒后目录调用仍能拿到房间码
 
-    // 管理员：先验令牌，通过后视为带 admin 标记的观看端。
-    // 远程协助涉及敏感屏幕与键鼠权限，远程房间拒绝任何隐身旁观。
+    // 管理员：先验口令令牌，或接受同源的 ohtoai SSO 会话 Cookie，通过后视为带
+    // admin 标记的观看端。远程协助涉及敏感屏幕与键鼠权限，远程房间拒绝任何隐身旁观。
     let isAdmin = false;
     let role = roleParam;
     if (roleParam === "admin") {
       if (this.mode === "remote") return new Response("forbidden", { status: 403 });
-      if (!(await verifyAdminToken(this.env, url.searchParams.get("token") || ""))) {
+      const tokenOk = await verifyAdminToken(this.env, url.searchParams.get("token") || "");
+      const ssoOk = !tokenOk && isSameOriginRequest(request) &&
+        Boolean(await readSsoIdentity(request, this.env));
+      if (!tokenOk && !ssoOk) {
         return new Response("forbidden", { status: 403 });
       }
       isAdmin = true;
@@ -840,8 +881,74 @@ export default {
     const ip = request.headers.get("cf-connecting-ip") || "local";
     const mode = requestMode(request);
 
-    // 管理面板只属于直播域名；远程协助 origin 上完全不暴露管理入口
-    if (mode === "remote" && url.pathname.startsWith("/admin")) {
+    // 管理面板只属于直播域名；远程协助 origin 上完全不暴露管理入口与 SSO 路由
+    if (mode === "remote" && (url.pathname.startsWith("/admin") || url.pathname.startsWith("/api/sso"))) {
+      return new Response("not found", { status: 404 });
+    }
+
+    // ---------- ohtoai SSO（仅在直播 origin 注册；远程协助域名上面已 404） ----------
+    // 无状态 OAuth 2.1 + PKCE；登录握手只证明身份，不把 SSO 令牌留在浏览器。
+    // 成功回调写入 HttpOnly 的 screen_admin 签名 Cookie，失败回 /admin?sso_error=…
+    if (url.pathname.startsWith("/api/sso")) {
+      if (url.pathname === "/api/sso/login") {
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+        if (!ssoConfigured(env)) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "/admin?sso_error=sso_not_configured", "Cache-Control": "no-store" },
+          });
+        }
+        return beginSsoLogin(env, request, "/admin", "/admin");
+      }
+
+      if (url.pathname === "/api/sso/callback") {
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+        const failure = (error) => new Response(null, {
+          status: 302,
+          headers: { Location: `/admin?sso_error=${encodeURIComponent(error)}`, "Cache-Control": "no-store" },
+        });
+        if (!ssoConfigured(env)) return failure("sso_not_configured");
+        const result = await finishSsoLogin(env, request);
+        if (!result.ok) {
+          const headers = new Headers({
+            Location: `/admin?sso_error=${encodeURIComponent(result.error)}`,
+            "Cache-Control": "no-store",
+          });
+          for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
+          return new Response(null, { status: 302, headers });
+        }
+        const headers = new Headers({ Location: "/admin", "Cache-Control": "no-store" });
+        headers.append(
+          "Set-Cookie",
+          await createSsoCookie(request, env, result.user.email || result.user.sub),
+        );
+        for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
+        return new Response(null, { status: 302, headers });
+      }
+
+      if (url.pathname === "/api/sso/status") {
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+        const identity = await readSsoIdentity(request, env);
+        return Response.json(
+          {
+            authenticated: Boolean(identity),
+            email: identity?.email || null,
+            enabled: ssoConfigured(env),
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      if (url.pathname === "/api/sso/logout") {
+        if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+        const headers = new Headers({
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        headers.append("Set-Cookie", clearSsoCookie(request));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+      }
+
       return new Response("not found", { status: 404 });
     }
 
@@ -863,9 +970,9 @@ export default {
       return Response.json({ token, expiresIn: expiry - Math.floor(Date.now() / 1000) });
     }
 
-    // 房间列表：验令牌后读目录
+    // 房间列表：验口令令牌或同源 SSO 会话 Cookie 后读目录
     if (url.pathname === "/admin/rooms") {
-      if (!(await verifyAdminToken(env, url.searchParams.get("token") || ""))) {
+      if (!(await isAdminRequest(request, env))) {
         return Response.json({ error: "forbidden" }, { status: 403 });
       }
       const stub = env.DIRECTORY.get(env.DIRECTORY.idFromName("global"));
@@ -874,7 +981,7 @@ export default {
 
     // TURN 用量：本月出站/入站字节（Cloudflare GraphQL Analytics）
     if (url.pathname === "/admin/turn-usage") {
-      if (!(await verifyAdminToken(env, url.searchParams.get("token") || ""))) {
+      if (!(await isAdminRequest(request, env))) {
         return Response.json({ error: "forbidden" }, { status: 403 });
       }
       if (!env.CF_ACCOUNT_ID || !env.CF_ANALYTICS_TOKEN || !env.TURN_KEY_ID) {
