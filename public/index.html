@@ -271,6 +271,19 @@
   }
   .card-head { display: flex; align-items: flex-start; gap: 12px; }
   .card-head > div:last-child { min-width: 0; }
+  .admin-user-chip {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
+    height: 38px; padding: 0 10px 0 5px; min-width: 0;
+    border: 1px solid var(--border); background: rgba(5, 7, 12, 0.52);
+    font-size: 12px; color: var(--muted);
+  }
+  .admin-user-chip[hidden] { display: none; }
+  .admin-user-chip img {
+    width: 28px; height: 28px; flex: none; display: block; object-fit: cover;
+    border: 1px solid var(--border); background: var(--panel);
+  }
+  .admin-user-chip span { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 560px) { .admin-user-chip span { display: none; } }
   .icon-tile {
     width: 38px; height: 38px; flex: none;
     display: grid; place-items: center;
@@ -707,6 +720,8 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   }
+  /* Unified style: square corners everywhere */
+  *, *::before, *::after { border-radius: 0 !important; }
 </style>
 </head>
 <body>
@@ -877,6 +892,10 @@
           <h2 data-i18n="admin.title">管理员控制台</h2>
           <p data-i18n="admin.sub">活跃房间 · 隐身审计 · TURN 用量</p>
         </div>
+        <span class="admin-user-chip" id="adminUserChip" hidden>
+          <img id="adminUserAvatar" alt="" width="28" height="28" referrerpolicy="no-referrer">
+          <span id="adminUserEmail"></span>
+        </span>
       </div>
 
       <div id="adminLogin">
@@ -4131,6 +4150,32 @@ function adminTokenQuery() {
 // 封面只接受位图 data URL（服务端同样校验），避免 javascript: 等注入
 const COVER_DATA_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
+async function setAdminUserChip(email) {
+  const chip = $("adminUserChip");
+  if (!chip) return;
+  const img = $("adminUserAvatar");
+  const label = $("adminUserEmail");
+  if (!email) {
+    chip.hidden = true;
+    if (label) label.textContent = "";
+    if (img) { img.hidden = true; img.removeAttribute("src"); }
+    return;
+  }
+  if (label) label.textContent = email;
+  if (img) {
+    try {
+      const normalized = String(email).trim().toLowerCase();
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+      const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      img.src = `https://avatar.ohtoai.top/avatar/${hash}?s=64&d=identicon`;
+      img.hidden = false;
+    } catch {
+      img.hidden = true;
+    }
+  }
+  chip.hidden = false;
+}
+
 // 页面加载时先问 /api/sso/status：已有 screen_admin Cookie 就直接进入房间列表，
 // 否则退回「SSO 按钮 + 管理员密码」登录界面。
 async function initAdminRoute() {
@@ -4142,9 +4187,11 @@ async function initAdminRoute() {
       const d = await r.json();
       if (d.authenticated && d.authorized) {
         adminToken = SSO_TOKEN;
+        void setAdminUserChip(d.email || "");
       } else if (d.authenticated && !d.authorized) {
         adminForbidden = true;
         adminForbiddenEmail = d.email || "";
+        void setAdminUserChip(adminForbiddenEmail);
       } else if (d.enabled === false) {
         // 服务端未配置 SSO：隐藏无效入口，保留密码兜底
         $("adminSsoBtn").classList.add("hidden");
@@ -4163,6 +4210,7 @@ async function initAdminRoute() {
 function showAdmin() {
   $("landing").classList.add("hidden");
   $("adminPanel").classList.remove("hidden");
+  if (!adminToken && !adminForbidden) void setAdminUserChip("");
   if (adminToken) {
     $("adminLogin").classList.add("hidden");
     $("adminRooms").classList.remove("hidden");
