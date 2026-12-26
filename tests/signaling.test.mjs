@@ -900,7 +900,7 @@ test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie"
   await connect(h, "sso-api", "host");
 
   const anonymous = await worker.fetch(new FakeRequest("https://worker.local/api/sso/status"), env);
-  assert.deepEqual(await anonymous.json(), { authenticated: false, email: null, enabled: true });
+  assert.deepEqual(await anonymous.json(), { authenticated: false, authorized: false, email: null, enabled: true });
 
   const setCookie = await createSsoCookie(
     new FakeRequest("https://worker.local/admin"),
@@ -914,7 +914,7 @@ test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie"
     env,
   );
   assert.deepEqual(await status.json(), {
-    authenticated: true, email: "admin@example.com", enabled: true,
+    authenticated: true, authorized: true, email: "admin@example.com", enabled: true,
   });
 
   // 同源 Cookie：不带 token 也能读房间列表
@@ -1083,7 +1083,7 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
     env,
   );
   assert.deepEqual(await status.json(), {
-    authenticated: true, email: "admin@example.com", enabled: true,
+    authenticated: true, authorized: true, email: "admin@example.com", enabled: true,
   });
   const rooms = await worker.fetch(
     new FakeRequest("http://127.0.0.1:8798/admin/rooms", { headers: { Cookie: adminHeader } }),

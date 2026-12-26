@@ -38,8 +38,8 @@
  *  错误：{type:"error", reason:"room-full"|"role-taken"|"host-auth-failed"}；admin 鉴权失败直接 HTTP 403
  */
 
-import { beginSsoLogin, finishSsoLogin, hasAdminPermission, ssoConfigured } from "./sso.js";
-import { createSsoCookie, readSsoIdentity, clearSsoCookie } from "./sso-session.js";
+import { beginSsoLogin, finishSsoLogin, ssoConfigured } from "./sso.js";
+import { createSsoCookie, readSsoIdentity, clearSsoCookie, hasAdminAccess } from "./sso-session.js";
 
 const MAX_VIEWERS = 8;         // 普通观看端上限（管理员隐身观看不计入）
 const MAX_REMOTE_VIEWERS = 1;  // 远程协助：同一时刻只允许一个控制端
@@ -142,7 +142,8 @@ export async function isAdminRequest(request, env) {
   const token = new URL(request.url).searchParams.get("token") || "";
   if (token && (await verifyAdminToken(env, token))) return true;
   if (!isSameOriginRequest(request)) return false;
-  return Boolean(await readSsoIdentity(request, env));
+  const identity = await readSsoIdentity(request, env);
+  return Boolean(identity && (await hasAdminAccess(env, identity)));
 }
 
 // ---------- 房间 DO：1 host + N guest 的信令交换机 ----------
@@ -176,8 +177,9 @@ export class RoomDO {
     if (roleParam === "admin") {
       if (this.mode === "remote") return new Response("forbidden", { status: 403 });
       const tokenOk = await verifyAdminToken(this.env, url.searchParams.get("token") || "");
+      const identity = tokenOk ? null : await readSsoIdentity(request, this.env);
       const ssoOk = !tokenOk && isSameOriginRequest(request) &&
-        Boolean(await readSsoIdentity(request, this.env));
+        Boolean(identity && (await hasAdminAccess(this.env, identity)));
       if (!tokenOk && !ssoOk) {
         return new Response("forbidden", { status: 403 });
       }
@@ -917,15 +919,6 @@ export default {
           for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
           return new Response(null, { status: 302, headers });
         }
-        if (!(await hasAdminPermission(env, result.user))) {
-          const headers = new Headers({
-            Location: "/admin?sso_error=no_permission",
-            "Cache-Control": "no-store",
-          });
-          headers.append("Set-Cookie", clearSsoCookie(request));
-          for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
-          return new Response(null, { status: 302, headers });
-        }
         const headers = new Headers({ Location: "/admin", "Cache-Control": "no-store" });
         headers.append(
           "Set-Cookie",
@@ -943,9 +936,11 @@ export default {
       if (url.pathname === "/api/sso/status") {
         if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
         const identity = await readSsoIdentity(request, env);
+        const authorized = Boolean(identity && (await hasAdminAccess(env, identity)));
         return Response.json(
           {
             authenticated: Boolean(identity),
+            authorized,
             email: identity?.email || null,
             enabled: ssoConfigured(env),
           },

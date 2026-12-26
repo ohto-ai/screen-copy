@@ -880,6 +880,7 @@
       </div>
 
       <div id="adminLogin">
+        <p id="adminForbiddenMsg" hidden style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.6"></p>
         <button id="adminSsoBtn" class="primary" data-i18n="admin.ssoLogin">使用 ohtoai SSO 登录</button>
         <div class="admin-divider" data-i18n="admin.ssoOrPassword">或使用管理员密码</div>
         <input type="password" id="adminPass" placeholder="管理员密码" autocomplete="current-password" data-i18n-placeholder="admin.passPlaceholder">
@@ -1735,6 +1736,8 @@ let hostPingTimer = null;    // 共享端心跳（刷新目录活跃时间）
 let iceReconnectTimer = null; // 观看端 ICE 断线自愈定时器
 let rejoinAttempts = 0;      // ICE 自愈重连次数（connected 时清零）
 let adminToken = null;       // 管理员令牌；SSO 登录时是哨兵 "sso"（不会发给服务端）
+let adminForbidden = false;  // 已通过 SSO 登录，但没有管理权限
+let adminForbiddenEmail = "";
 let cameFromAdmin = false;   // 隐身观看来自管理面板，离开时回到面板
 let pendingHostRoom = null;  // 共享端刷新后待恢复的房间码
 let hostSecret = null;       // 共享端：房间 host 密钥（localStorage 按房间码持久化，Worker 校验）
@@ -4137,8 +4140,11 @@ async function initAdminRoute() {
     const r = await fetch("/api/sso/status", { cache: "no-store" });
     if (r.ok) {
       const d = await r.json();
-      if (d.authenticated) {
+      if (d.authenticated && d.authorized) {
         adminToken = SSO_TOKEN;
+      } else if (d.authenticated && !d.authorized) {
+        adminForbidden = true;
+        adminForbiddenEmail = d.email || "";
       } else if (d.enabled === false) {
         // 服务端未配置 SSO：隐藏无效入口，保留密码兜底
         $("adminSsoBtn").classList.add("hidden");
@@ -4161,6 +4167,19 @@ function showAdmin() {
     $("adminLogin").classList.add("hidden");
     $("adminRooms").classList.remove("hidden");
     refreshRooms();
+    return;
+  }
+  if (adminForbidden) {
+    $("adminLogin").classList.remove("hidden");
+    $("adminRooms").classList.add("hidden");
+    $("adminSsoBtn").classList.add("hidden");
+    document.querySelector(".admin-divider")?.classList.add("hidden");
+    $("adminPass").classList.add("hidden");
+    $("adminRemember")?.closest("label")?.classList.add("hidden");
+    $("adminLoginBtn").classList.add("hidden");
+    const msg = $("adminForbiddenMsg");
+    msg.textContent = `当前账户${adminForbiddenEmail ? `（${adminForbiddenEmail}）` : ""}已登录，但没有管理权限，请联系管理员分配权限组。`;
+    msg.hidden = false;
     return;
   }
   const saved = localStorage.getItem(ADMIN_STORE_KEY);
@@ -4280,7 +4299,12 @@ function renderRooms(rooms) {
 async function refreshRooms() {
   try {
     const r = await fetch("/admin/rooms" + adminTokenQuery());
-    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌/Cookie 过期重新登录
+    if (r.status === 403) {
+      if (adminToken === SSO_TOKEN) adminForbidden = true;
+      adminToken = null;
+      showAdmin();
+      return;
+    } // 令牌/Cookie 过期或无权限
     const d = await r.json();
     lastRooms = Array.isArray(d.rooms) ? d.rooms : [];
     renderRooms(lastRooms);
@@ -4341,7 +4365,12 @@ async function refreshTurnUsage() {
   renderTurnUsage(null);
   try {
     const r = await fetch("/admin/turn-usage" + adminTokenQuery());
-    if (r.status === 403) { adminToken = null; showAdmin(); return; } // 令牌/Cookie 过期重新登录
+    if (r.status === 403) {
+      if (adminToken === SSO_TOKEN) adminForbidden = true;
+      adminToken = null;
+      showAdmin();
+      return;
+    } // 令牌/Cookie 过期或无权限
     lastTurnUsage = await r.json();
   } catch {
     lastTurnUsage = { enabled: false, reason: "network" };
