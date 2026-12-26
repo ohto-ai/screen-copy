@@ -38,7 +38,7 @@
  *  错误：{type:"error", reason:"room-full"|"role-taken"|"host-auth-failed"}；admin 鉴权失败直接 HTTP 403
  */
 
-import { beginSsoLogin, finishSsoLogin, ssoConfigured } from "./sso.js";
+import { beginSsoLogin, finishSsoLogin, hasAdminPermission, ssoConfigured } from "./sso.js";
 import { createSsoCookie, readSsoIdentity, clearSsoCookie } from "./sso-session.js";
 
 const MAX_VIEWERS = 8;         // 普通观看端上限（管理员隐身观看不计入）
@@ -917,13 +917,22 @@ export default {
           for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
           return new Response(null, { status: 302, headers });
         }
+        if (!(await hasAdminPermission(env, result.user))) {
+          const headers = new Headers({
+            Location: "/admin?sso_error=no_permission",
+            "Cache-Control": "no-store",
+          });
+          headers.append("Set-Cookie", clearSsoCookie(request));
+          for (const cookie of result.setCookies) headers.append("Set-Cookie", cookie);
+          return new Response(null, { status: 302, headers });
+        }
         const headers = new Headers({ Location: "/admin", "Cache-Control": "no-store" });
         headers.append(
           "Set-Cookie",
           await createSsoCookie(
             request,
             env,
-            result.user.email || result.user.sub,
+            result.user,
             result.sessionExpiresAt,
           ),
         );

@@ -17,6 +17,58 @@ export function ssoConfigured(env) {
         env.SSO_STATE_SECRET &&
         env.SSO_STATE_SECRET.length >= 16);
 }
+export function adminPermission(env) {
+    return `${env.SSO_CLIENT_ID || 'screen-copy'}:admin:access`;
+}
+export function hasSsoPermission(user, permission) {
+    if (!user || !Array.isArray(user.permissions) || !permission)
+        return false;
+    return user.permissions.some((granted) => granted === '*' ||
+        granted === permission ||
+        (granted.endsWith(':*') && permission.startsWith(granted.slice(0, -1))));
+}
+const permissionCache = new Map();
+const PERMISSION_CACHE_MS = 30_000;
+export async function checkSsoUserPermission(env, userId, permission) {
+    if (!userId || !permission || !ssoConfigured(env))
+        return false;
+    const cfg = config(env);
+    const cacheKey = `${cfg.issuer}|${cfg.clientId}|${userId}|${permission}`;
+    const cached = permissionCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now())
+        return cached.allowed;
+    try {
+        const response = await authFetch(env, cfg, '/internal/user-permission', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Internal-Secret': cfg.internalSecret,
+                'X-Expected-Client-Id': cfg.clientId,
+            },
+            body: JSON.stringify({ user_id: userId, permission }),
+        });
+        if (!response.ok)
+            return false;
+        const data = (await response.json());
+        const allowed = data && data.allowed === true;
+        if (permissionCache.size > 1000)
+            permissionCache.clear();
+        permissionCache.set(cacheKey, {
+            allowed,
+            expiresAt: Date.now() + PERMISSION_CACHE_MS,
+        });
+        return allowed;
+    }
+    catch {
+        return false;
+    }
+}
+export async function hasAdminPermission(env, user) {
+    const required = adminPermission(env);
+    if (hasSsoPermission(user, required))
+        return true;
+    return checkSsoUserPermission(env, user && user.sub, required);
+}
 function config(env) {
     if (!ssoConfigured(env)) {
         throw new Error('SSO 未配置');
@@ -159,6 +211,9 @@ export async function finishSsoLogin(env, request) {
                 email: identity.email,
                 name: identity.name,
                 scope: identity.scope || '',
+                permissions: Array.isArray(identity.permissions)
+                    ? identity.permissions.filter((item) => typeof item === 'string')
+                    : [],
             },
             returnTo: payload.returnTo,
             sessionExpiresAt: identity.sso_session_exp,

@@ -816,15 +816,37 @@ function ssoEnv() {
   };
 }
 
+function ssoAuthBinding(allowed = true) {
+  return {
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/internal/user-permission") {
+        const body = await request.json().catch(() => ({}));
+        const ok = allowed && body.permission === "screen-copy:admin:access";
+        return new RealResponse(JSON.stringify({ allowed: ok }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new RealResponse("Not Found", { status: 404 });
+    },
+  };
+}
+
 function cookieHeader(setCookie) {
   return setCookie.split(";")[0];
 }
 
 test("SSO 会话 Cookie：HMAC 签名、随 SSO 过期、篡改/换密钥拒绝、HTTPS 加 Secure", async () => {
-  const env = { SSO_STATE_SECRET: "state-secret-0123456789abcdef" };
+  const env = { ...ssoEnv(), SSO_AUTH: ssoAuthBinding(true) };
   const https = new FakeRequest("https://live.ohtoai.top/admin");
   const expiresAt = Math.floor(Date.now() / 1000) + 7 * 86400;
-  const cookie = await createSsoCookie(https, env, "admin@example.com", expiresAt);
+  const cookie = await createSsoCookie(
+    https,
+    env,
+    { sub: "user-1", email: "admin@example.com" },
+    expiresAt,
+  );
   assert.match(cookie, /^screen_admin=/);
   assert.match(cookie, /Path=\//);
   assert.match(cookie, /Max-Age=60479[89]/);
@@ -842,6 +864,7 @@ test("SSO 会话 Cookie：HMAC 签名、随 SSO 过期、篡改/换密钥拒绝�
   );
   const identity = await read(value);
   assert.equal(identity.email, "admin@example.com");
+  assert.equal(identity.sub, "user-1");
   assert.ok(identity.exp > Date.now() + 6.9 * 24 * 3600 * 1000);
 
   // 签名或密钥不匹配一律拒绝
@@ -855,7 +878,9 @@ test("SSO 会话 Cookie：HMAC 签名、随 SSO 过期、篡改/换密钥拒绝�
 
   // 本地 http 不加 Secure；clear 立即过期
   const local = await createSsoCookie(
-    new FakeRequest("http://127.0.0.1:8798/admin"), env, "local@example.com",
+    new FakeRequest("http://127.0.0.1:8798/admin"),
+    env,
+    { sub: "user-1", email: "local@example.com" },
     expiresAt,
   );
   assert.ok(!/;\s*Secure/.test(local));
@@ -869,6 +894,7 @@ test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie"
   const env = {
     ...h.env(),
     ...ssoEnv(),
+    SSO_AUTH: ssoAuthBinding(true),
     ROOM: { idFromName: (n) => n, get: (id) => ({ fetch: (req) => h.room(id).fetch(req) }) },
   };
   await connect(h, "sso-api", "host");
@@ -877,7 +903,9 @@ test("Worker SSO：status、/admin/* 接受同源 Cookie、logout 清除 Cookie"
   assert.deepEqual(await anonymous.json(), { authenticated: false, email: null, enabled: true });
 
   const setCookie = await createSsoCookie(
-    new FakeRequest("https://worker.local/admin"), env, "admin@example.com",
+    new FakeRequest("https://worker.local/admin"),
+    env,
+    { sub: "user-1", email: "admin@example.com" },
     Math.floor(Date.now() / 1000) + 7 * 86400,
   );
   const cookie = cookieHeader(setCookie);
@@ -1009,6 +1037,7 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
           active: true,
           sub: "user-1",
           email: "admin@example.com",
+          permissions: ["screen-copy:admin:access"],
           sso_session_exp: Math.floor(Date.now() / 1000) + 7 * 86400,
         }),
         { status: 200 },
@@ -1047,6 +1076,7 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
   assert.ok(calls[1].url.endsWith("/internal/validate"));
 
   // 回调签发的 Cookie 可用于 status / 管理接口
+  env.SSO_AUTH = ssoAuthBinding(true);
   const adminHeader = adminCookie.split(";")[0];
   const status = await worker.fetch(
     new FakeRequest("http://127.0.0.1:8798/api/sso/status", { headers: { Cookie: adminHeader } }),
@@ -1065,10 +1095,12 @@ test("Worker SSO：回调兑换 code、校验身份并签发 screen_admin", asyn
 
 test("RoomDO 管理员：接受同源 screen_admin Cookie，拒绝跨源 Cookie", async () => {
   const h = new Harness();
-  h.env().SSO_STATE_SECRET = "state-secret-0123456789abcdef";
+  Object.assign(h.env(), ssoEnv(), { SSO_AUTH: ssoAuthBinding(true) });
   const host = await connect(h, "sso-adm", "host");
   const cookie = cookieHeader(await createSsoCookie(
-    new FakeRequest("https://worker.local/admin"), h.env(), "admin@example.com",
+    new FakeRequest("https://worker.local/admin"),
+    h.env(),
+    { sub: "user-1", email: "admin@example.com" },
     Math.floor(Date.now() / 1000) + 7 * 86400,
   ));
 
